@@ -132,6 +132,7 @@ def extract_archive(archive: Path, target: Path, *, verified_7z: bool = False) -
 
 
 def pack_roots(source: Path, profile: str) -> list[Path]:
+    source = ensure_within_root(source.resolve(strict=True), Path.home(), "Archive path")
     if (source / "textures.ini").is_file():
         return [source]
     title_roots = sorted(p for p in source.rglob("*") if p.is_dir() and p.name.upper() == DISC_IDS[profile])
