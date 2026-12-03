@@ -49,6 +49,7 @@ overlay_*.bin
 /profiles/mhp3rd/overlays/
 /profiles/p2is/generated/
 /profiles/p2ep/generated/
+/profiles/p1/generated/
 
 # Local dumps next to the repository root
 /dump/
