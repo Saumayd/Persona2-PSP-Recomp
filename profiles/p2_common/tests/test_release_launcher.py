@@ -63,6 +63,13 @@ if __name__ == "__main__":
         raise SystemExit("Usage: test_release_launcher.py <path-to-Persona2Recompiler.exe>")
 
     executable = Path(sys.argv[1]).resolve()
+    trusted_root = Path.cwd().resolve()
+    try:
+        executable.relative_to(trusted_root)
+    except ValueError:
+        raise SystemExit(
+            f"Launcher path must be within the working directory ({trusted_root}), got: {executable}"
+        )
 
     if executable.suffix.lower() != ".exe":
         raise SystemExit(f"Expected a .exe launcher path, got: {executable}")
