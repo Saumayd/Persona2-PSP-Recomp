@@ -56,8 +56,10 @@ bool is_numeric_app_id(const std::string &id) {
 } // namespace
 
 DiscordPresence &discord_presence() {
-    static DiscordPresence instance;
-    return instance;
+    // Never destroyed: SdlHost (created first, destroyed last) calls discord_presence().shutdown()
+    // from its destructor. A plain function-local static would already be gone at that point.
+    static DiscordPresence *instance = new DiscordPresence();
+    return *instance;
 }
 
 DiscordPresence::~DiscordPresence() {

@@ -323,7 +323,15 @@ ToolchainInfo discover_toolchain(const fs::path &explicit_sdl = {}, const fs::pa
 
     const fs::path user_profile = fs::path(get_env_w(L"USERPROFILE"));
     const fs::path scoop = user_profile / "scoop" / "shims";
-    const fs::path ucrt_bin = fs::path("C:\\msys64\\ucrt64\\bin");
+    // Also accept an MSYS2 installed next to the launcher (or in its parent folder), not only C:\msys64.
+    fs::path msys_ucrt = fs::path("C:\\msys64\\ucrt64");
+    for (const fs::path &root : {info.exe_dir / "msys64", info.exe_dir.parent_path() / "msys64"}) {
+        if (is_file_ok(root / "ucrt64" / "bin" / "g++.exe")) {
+            msys_ucrt = root / "ucrt64";
+            break;
+        }
+    }
+    const fs::path ucrt_bin = msys_ucrt / "bin";
     const fs::path prog_cmake = fs::path("C:\\Program Files\\CMake\\bin");
 
     info.cmake_exe = find_in_candidates({scoop / "cmake.exe", ucrt_bin / "cmake.exe", prog_cmake / "cmake.exe"}, L"cmake.exe");
@@ -343,8 +351,8 @@ ToolchainInfo discover_toolchain(const fs::path &explicit_sdl = {}, const fs::pa
     }
     info.pspdecrypt_exe = find_in_candidates(dec_cands, L"pspdecrypt.exe");
 
-    if (is_dir_ok("C:\\msys64\\ucrt64")) {
-        info.ucrt64_prefix = "C:\\msys64\\ucrt64";
+    if (is_dir_ok(msys_ucrt)) {
+        info.ucrt64_prefix = msys_ucrt;
         info.has_ffmpeg = is_file_ok(info.ucrt64_prefix / "lib" / "libavcodec.dll.a") ||
                           is_file_ok(info.ucrt64_prefix / "include" / "libavcodec" / "avcodec.h");
     }

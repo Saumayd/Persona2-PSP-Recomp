@@ -192,4 +192,8 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    # Disc titles can be Japanese; never let a non-UTF-8 console (e.g. cp1252) abort preparation.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     raise SystemExit(main(sys.argv[1:]))
