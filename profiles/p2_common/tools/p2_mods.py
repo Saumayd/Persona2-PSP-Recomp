@@ -64,6 +64,14 @@ def urlopen(url: str):
     return urllib.request.urlopen(request, timeout=45)
 
 
+def ensure_within_root(path: Path, root: Path, label: str) -> Path:
+    resolved_path = path.resolve(strict=True)
+    resolved_root = root.resolve(strict=True)
+    if resolved_path != resolved_root and resolved_root not in resolved_path.parents:
+        raise ValueError(f"{label} must be inside {resolved_root}")
+    return resolved_path
+
+
 def verify_archive(mod: Mod, path: Path) -> None:
     if path.stat().st_size != mod.size:
         raise ValueError("The archive does not match the verified GameBanana file size.")
@@ -187,6 +195,7 @@ def install_mod(mod_id: str, game_dir: Path, variant: str | None = None, source:
     # Installation always writes under mods_dir, through a temporary staging directory.
     if source is not None:
         source = source.resolve(strict=True)
+        source = ensure_within_root(source, Path.home(), "Archive path")
     mods_dir.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".install-", dir=mods_dir) as temporary:
         work = Path(temporary)
