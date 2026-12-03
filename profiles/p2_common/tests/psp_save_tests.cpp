@@ -1,6 +1,8 @@
 #include "p2_hle.hpp"
+#include "save_data/savedata_crypto.hpp"
 #include "save_data/savedata_store.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -17,6 +19,19 @@ constexpr std::uint32_t kData = 0x08811000u;
 
 void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+void test_psp_file_hash_uses_zero_padding() {
+    std::vector<std::uint8_t> ciphertext(32u, 0xA5u);
+    const saves::Block key{0x23u};
+    std::fill(ciphertext.begin() + 24, ciphertext.end(), 0u);
+    const auto expected = saves::data_file_hash(ciphertext, saves::CryptMode::Mode5, &key);
+    ciphertext.resize(24u);
+    require(saves::data_file_hash(ciphertext, saves::CryptMode::Mode5, &key) == expected,
+        "authenticate the stored unaligned PSP ciphertext with zero padding");
+    ciphertext.back() ^= 1u;
+    require(saves::data_file_hash(ciphertext, saves::CryptMode::Mode5, &key) != expected,
+        "reject modified ciphertext");
 }
 
 void test_load(const fs::path &stick, const std::string &game, const std::string &file) {
@@ -79,6 +94,7 @@ int main() {
     if (!fs::create_directory(stick)) return 1;
     int result = 0;
     try {
+        test_psp_file_hash_uses_zero_padding();
         test_load(stick, "ULUS10584", "P2PTUMI.SAV");
         test_load(stick, "ULJM06081", "P2PBATU.SAV");
     } catch (const std::exception &e) {

@@ -185,7 +185,14 @@ Block cmac(const Aes128 &cipher, std::span<const std::uint8_t> data) {
 }
 
 Block data_file_hash(std::span<const std::uint8_t> encrypted_file, CryptMode mode, const Block *game_key) {
-    return mode_hash(encrypted_file, mode, mode == CryptMode::Mode1 ? nullptr : game_key);
+    const auto *key = mode == CryptMode::Mode1 ? nullptr : game_key;
+    const auto remainder = encrypted_file.size() % Block{}.size();
+    if (remainder == 0u) return mode_hash(encrypted_file, mode, key);
+    // A PSP writes the exact payload length but authenticates the ciphertext
+    // with zeros up to the next AES block.
+    std::vector<std::uint8_t> aligned(encrypted_file.begin(), encrypted_file.end());
+    aligned.resize(aligned.size() + Block{}.size() - remainder, 0u);
+    return mode_hash(aligned, mode, key);
 }
 
 std::vector<std::uint8_t> encrypt_data(
