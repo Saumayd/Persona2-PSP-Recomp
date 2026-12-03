@@ -176,6 +176,13 @@ def install_mod(mod_id: str, game_dir: Path, variant: str | None = None, source:
     if mod.kind == "dlc" and disc_id not in {"ULUS10584", "ULES01557"}:
         raise ValueError("Climax Theatre enabler requires a clean North American or European Innocent Sin ISO.")
     mods_dir = game_dir / "mods"
+    if source is not None:
+        safe_root = mods_dir.resolve()
+        candidate = source.resolve(strict=True)
+        try:
+            candidate.relative_to(safe_root)
+        except ValueError as exc:
+            raise ValueError(f"--archive must be inside {safe_root}") from exc
     target = mods_dir / mod_id
     if target.exists():
         raise ValueError(f"{mod.title} is already installed. Remove it before selecting a different variant.")
