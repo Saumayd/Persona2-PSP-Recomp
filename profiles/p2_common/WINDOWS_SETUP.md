@@ -52,7 +52,7 @@ where its dependencies are installed. The [reference script](https://github.com/
 uses `cryptography`. Keep your script and any keys local. Setup runs the
 selected script only for an encrypted executable. The default is PSPDecrypt.
 
-The reference produced a byte-for-byte match with PSPDecrypt on the tested
-North American Innocent Sin dump. The tested translated Eternal Punishment
-dump already contained a plaintext ELF, so encrypted Eternal Punishment
-decryption with the reference script is still unverified.
+The reference matched PSPDecrypt byte for byte on the tested encrypted
+North American Innocent Sin (ULUS-10584) and Japanese Eternal Punishment
+(ULJM-06081) dumps. An English-patched Eternal Punishment dump was also
+tested and its plaintext executable was preserved.
