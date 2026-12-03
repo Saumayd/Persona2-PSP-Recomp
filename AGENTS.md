@@ -33,6 +33,7 @@ Read the documents relevant to the task before changing code, testing, packaging
 | [TEXT_TRANSLATION.md](docs/TEXT_TRANSLATION.md) | Translation format, import safety limits, text tools and runtime tests |
 | [ADAPTIVE_CONTROLS.md](docs/ADAPTIVE_CONTROLS.md) | Compact touch layout proposals, icon assets and interaction/gesture validation gaps |
 | [DEBUG_MENU.md](docs/DEBUG_MENU.md) | Developer tools, command-file automation, guest state and quest testing |
+| [LEARNING.md](docs/LEARNING.md) | Persona 1 port milestones: what was done, learned and found surprising at each step |
 
 The [profile README](profiles/mhp3rd/README.md) covers player settings, environment variables, controls, saves, mods and networking. For device-specific testing in a developer's environment, also read [LOCAL_TESTING.md](LOCAL_TESTING.md) when present, as described below.
 

@@ -1,5 +1,7 @@
 # Persona 2: Innocent Sin & Eternal Punishment — PSP Static Recompilation (Windows PC Port)
 
+> **This fork adds _Shin Megami Tensei: Persona_ (PSP, ULUS-10432).** Status: milestone 0, the [`p1` profile](profiles/p1/README.md) builds and passes its smoke test, but no game code is recompiled yet. Progress notes: [docs/LEARNING.md](docs/LEARNING.md). Everything below describes the upstream Persona 2 port.
+
 <p align="center">
   <img src="docs/images/p2is_cover.jpg" alt="Persona 2: Innocent Sin" width="280" />
   &nbsp;&nbsp;&nbsp;&nbsp;
