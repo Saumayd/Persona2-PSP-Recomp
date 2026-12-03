@@ -57,6 +57,9 @@ if(PSPRECOMP_BUILD_TESTS AND PSPRECOMP_BUILD_PROFILE_TESTS)
     add_test(NAME p1_bootstrap_smoke COMMAND Yakumo --smoke)
     set_tests_properties(p1_bootstrap_smoke PROPERTIES PASS_REGULAR_EXPRESSION
         "Profile: p1 \\(Shin Megami Tensei: Persona\\).*Disc ID: ULUS-10432.*Bootstrap smoke OK")
+    add_executable(p1_frame_pacing_tests tests/frame_pacing_tests.cpp)
+    target_include_directories(p1_frame_pacing_tests PRIVATE "${P2_COMMON_DIR}/host")
+    add_test(NAME p1_frame_pacing_tests COMMAND p1_frame_pacing_tests)
     # Needs the user's own dump and generated code, so it only exists on machines that have them.
     if(P1_GENERATED AND EXISTS "${P1_PROFILE_DIR}/game/EBOOT.ELF")
         add_test(NAME p1_hle_imports_covered COMMAND Yakumo "${P1_PROFILE_DIR}/game")

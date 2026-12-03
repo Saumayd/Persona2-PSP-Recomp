@@ -1,5 +1,6 @@
 #include "p2_sdl_host.hpp"
 #include "p2_discord_rpc.hpp"
+#include "p2_frame_pacing.hpp"
 #include "p2_hle.hpp"
 #include "p2_prompt_glyphs.hpp"
 
@@ -692,6 +693,7 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
     fps_window_start_ = init_now;
     last_ui_activity_ = init_now;
     last_pump_ = init_now - std::chrono::milliseconds(10);
+    sim_hz_ = target_hz > 1.0 ? target_hz : 30.0;
 
 #if !defined(P2_HAS_SDL3)
     target_hz_ = target_hz > 1.0 ? target_hz : 30.0;
@@ -1846,9 +1848,9 @@ void SdlHost::present_frame(const psprecomp::GuestMemory &memory, std::uint32_t 
     int subframes = 1;
     double sub_hz = target_hz_;
     if (settings_.sim_speed_mode == 0 && lock_30hz_) {
-        if (settings_.framerate_mode == 1) { subframes = 2; sub_hz = 60.0; }
-        else if (settings_.framerate_mode == 2) { subframes = 4; sub_hz = 120.0; }
-        else { subframes = 1; sub_hz = 30.0; }
+        const FramePacing pacing = frame_pacing(settings_.framerate_mode, sim_hz_);
+        subframes = pacing.subframes;
+        sub_hz = pacing.sub_hz;
     }
 
     const auto sub_period = std::chrono::microseconds(static_cast<std::int64_t>(1'000'000.0 / sub_hz));
@@ -1892,7 +1894,7 @@ void SdlHost::present_frame(const psprecomp::GuestMemory &memory, std::uint32_t 
 
     const auto final_deadline = base_time + sub_period * subframes;
     const bool final_hw_vsync = !unlock_all && settings_.vsync;
-    if (hw_active && hw_blocking_vsync && !unlock_all && subframes == 1) {
+    if (hw_active && hw_blocking_vsync && !unlock_all && subframes == 1 && sub_hz <= 30.0) {
         // In 30 Hz VSync mode on a 60 Hz+ display, wait cleanly past the first VBlank (~18ms)
         // before Present(1) so VSync locks on the 2nd VBlank (33.33ms = 30.0 FPS) without slipping to ~24 FPS.
         sleep_until_precise(base_time + std::chrono::milliseconds(18));

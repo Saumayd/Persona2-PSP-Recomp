@@ -111,6 +111,7 @@ private:
     std::vector<AutoInputEvent> auto_inputs_;
     DisplaySettings settings_{};
     double target_hz_{30.0};
+    double sim_hz_{30.0}; // the profile's guest flip rate (ProfileIdentity::sim_hz)
     bool lock_30hz_{true};
     bool headless_{true};
     bool fullscreen_{false};

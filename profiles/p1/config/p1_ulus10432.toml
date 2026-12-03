@@ -5,7 +5,7 @@ disc_id = "ULUS-10432"
 save_id = "ULUS10432"
 region = "NTSC-U"
 ram_mb = 64
-sim_hz = 30                # provisional: copied from Persona 2, confirm in milestone 1
+sim_hz = 60                # measured: 60 sceDisplaySetFrameBuf flips per second
 skip_install_data = true   # provisional: copied from Persona 2, confirm in milestone 1
 
 [input]

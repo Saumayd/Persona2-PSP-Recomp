@@ -7,8 +7,8 @@ int main(int argc, char **argv) {
         .disc_id = "ULUS-10432",
         .save_id = "ULUS10432",
         .ram_mb = 64u,
-        // sim_hz and skip_install_data copy Persona 2's values until the P1 executable is analysed.
-        .sim_hz = 30u,
+        // Measured: the game flips 60 times per second (Persona 2 flips 30).
+        .sim_hz = 60u,
         .skip_install_data = true,
         .discord_app_id = "", // empty disables Discord Rich Presence
         .discord_large_image = "",
