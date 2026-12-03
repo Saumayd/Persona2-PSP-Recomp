@@ -73,9 +73,12 @@ def verify_archive(mod: Mod, path: Path) -> None:
 
 
 def fetch_gamebanana(mod_id: str, target: Path) -> None:
-    mod = MODS[mod_id]
+    archive = path.resolve(strict=True)
+    if archive.is_symlink() or not archive.is_file():
+        raise ValueError("The archive path must be a regular file.")
+    if archive.stat().st_size != mod.size:
     with urlopen(f"https://gamebanana.com/apiv11/Mod/{mod_id}/ProfilePage") as response:
-        details = json.loads(response.read(2 * 1024 * 1024))
+    with archive.open("rb") as stream:
     entry = next((f for f in details["_aFiles"] if f["_idRow"] == mod.file_id), None)
     url = f"https://gamebanana.com/dl/{mod.file_id}"
     if (not entry or entry.get("_sDownloadUrl") != url or entry.get("_nFilesize") != mod.size
