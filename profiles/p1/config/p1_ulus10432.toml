@@ -17,6 +17,20 @@ analysis_dir = "analysis"
 generated_dir = "generated"
 
 [analysis]
-module_name = ""  # filled in milestone 1
-# Hashes of EBOOT.BIN/EBOOT.ELF, load_base, entry, gp, relocation/import/function
-# counts are recorded in milestone 1, after psp_analyze runs on the user's own dump.
+module_name = "pspsys"
+eboot_bin_sha256 = "30990909958a3b6e4c09872abb5626e4c130a3b3e8e84f4bef809465dfa629de"
+eboot_elf_sha256 = "260691d0d0a0f797c71957f11cdbc62666c5f877ec139b2e742ff4c426c03926"
+load_base = "0x08804000"
+entry_runtime = "0x08804114"
+gp = "0x08AFD790"
+relocations = 93441          # 0 invalid, 0 unsupported
+import_count = 193
+import_libraries = 22
+function_seed_count = 4420   # 0 unsupported instructions, 0 truncated functions
+generated_translation_units = 96
+
+[known_quirks]
+# Imports with no HLE in p2_common yet (seen with P2_STUB_TRACE=1):
+#   SysMemUserForUser 0x91DE343C, IoFileMgrForUser 0xFF5940B6,
+#   ModuleMgrForUser 0x977DE386, sceUmdUser 0xE83742BA.
+# SYSDIR/BOOT.BIN on the disc is all zeros; EBOOT.BIN must be decrypted with pspdecrypt.

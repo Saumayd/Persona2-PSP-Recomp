@@ -28,6 +28,7 @@ import extract_iso  # noqa: E402
 EXPECTED_DISC_IDS = {
     "p2is": {"ULUS-10584", "ULES-01511", "NPJH-50393", "ULJM-05759"},
     "p2ep": {"NPJH-50581", "ULJM-06081"},
+    "p1": {"ULUS-10432"},
 }
 
 INSTALL_DATA_MARKERS = ("install", "instdata", "install.dat")
@@ -85,7 +86,7 @@ def is_install_data_path(iso_path: str) -> bool:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Prepare Persona 2 PSP ISO for static recompilation.")
-    parser.add_argument("--profile", required=True, choices=["p2is", "p2ep"])
+    parser.add_argument("--profile", required=True, choices=sorted(EXPECTED_DISC_IDS))
     parser.add_argument("--iso", required=True, help="Path to legal Persona 2 PSP ISO image")
     parser.add_argument("--pspdecrypt", default=None, help="Path to external pspdecrypt executable")
     parser.add_argument("--extract-usrdir", action="store_true", help="Also extract USRDIR (.cpk/.at3) skipping Install Data")
