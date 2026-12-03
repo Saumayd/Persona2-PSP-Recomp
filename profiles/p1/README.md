@@ -4,7 +4,22 @@ Profile for *Shin Megami Tensei: Persona* on PSP, US release **ULUS-10432**. It 
 
 ## Status
 
-Milestone 0: the profile builds `p1.exe` and passes its bootstrap smoke test, but no game code is recompiled yet. Without generated code the executable links `host/generated_stub.cpp` and can only run `--smoke`. Preparing your dump (`prepare_game.ps1`) and generating code (`generate.ps1`) arrive in milestone 1.
+The full executable recompiles: 4420 functions, 0 unsupported instructions, 0 truncated functions, and every one of its 193 imports has HLE. The game boots through the ATLUS logo and a new game can be started with the default (D3D11) renderer. Known issue: the software renderer (used headless and with `P2_DUMP_FRAME`) leaves the boot notice screen's text blank.
+
+Without generated code, the executable links `host/generated_stub.cpp` and can only run `--smoke`.
+
+## Preparing your dump
+
+Decrypting `EBOOT.BIN` needs [pspdecrypt](https://github.com/John-K/pspdecrypt) (GPL-3.0, not included). On this disc `SYSDIR/BOOT.BIN` is all zeros, so it cannot replace decryption.
+
+```powershell
+.\profiles\p1\scripts\prepare_game.ps1 -IsoPath "C:\path\to\Persona_ULUS-10432.iso" -PspDecryptPath "C:\path\to\pspdecrypt.exe"
+.\profiles\p1\scripts\generate.ps1 -BuildDir out/p1-win
+```
+
+Expected SHA-256 values: `EBOOT.BIN` `30990909958a3b6e4c09872abb5626e4c130a3b3e8e84f4bef809465dfa629de`, decrypted `EBOOT.ELF` `260691d0d0a0f797c71957f11cdbc62666c5f877ec139b2e742ff4c426c03926`.
+
+Run it: `.\out\p1-win\bin\p1.exe .\profiles\p1\game`. Z or Space acts as Cross, and F1 opens settings.
 
 ## Game data
 
