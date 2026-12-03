@@ -245,8 +245,11 @@ def apply_theatre(game_dir: Path, clean_iso: Path, quests: Path | None, temporar
     if disc_id not in {"ULUS10584", "ULES01557"}:
         raise ValueError("Climax Theatre requires a clean ULUS-10584 or ULES-01557 ISO.")
     files = ["PARAM.PBP", *(f"quest{i:02}.EDAT" for i in range(1, 9))]
-    if quests is not None and not all((quests / name).is_file() for name in files):
-        raise ValueError("Select the original NPJH50329 quest folder containing PARAM.PBP and quest01–08.EDAT.")
+    quests_root: Path | None = None
+    if quests is not None:
+        quests_root = quests.resolve(strict=True)
+        if not all((quests_root / name).is_file() for name in files):
+            raise ValueError("Select the original NPJH50329 quest folder containing PARAM.PBP and quest01–08.EDAT.")
     installed = game_dir / "mods" / "458681"
     archive = installed / "patcher.zip"
     if not archive.is_file():
@@ -259,16 +262,16 @@ def apply_theatre(game_dir: Path, clean_iso: Path, quests: Path | None, temporar
     work = extracted / "is_dlc_patcher_v3"
     target = work / "P2IS_modded.iso"
     output = work / "quests"
-    inputs = [str(quests / name) for name in files[1:]] if quests is not None else []
+    inputs = [str(quests_root / name) for name in files[1:]] if quests_root is not None else []
     subprocess.run([str(work / "patcher.exe"), str(clean_iso), *inputs],
                    cwd=work, stdin=subprocess.DEVNULL, timeout=600, check=True)
     if not target.is_file() or iso_disc_id(target) != disc_id:
         raise ValueError("The patcher did not produce a matching ISO.")
-    if quests is None:
+    if quests_root is None:
         return target, None
     if not all((output / name).is_file() and (output / name).stat().st_size for name in files[1:]):
         raise ValueError("The patcher did not produce the eight translated quests.")
-    shutil.copy2(quests / files[0], output / files[0])
+    shutil.copy2(quests_root / files[0], output / files[0])
     return target, output
 
 
