@@ -109,6 +109,7 @@ void register_sysmem(HleRegistrar &hle) {
         hle.add_nid("SysMemUserForUser", 0x1B4217BCu, success);
     }
     hle.bind("SysMemUserForUser", 0x358CA1BBu, "sceKernelSetCompiledSdkVersion606", success);
+    hle.bind("SysMemUserForUser", 0x91DE343Cu, "sceKernelSetCompiledSdkVersion500_505", success);
     hle.add("SysMemUserForUser", "sceKernelPrintf", [](Runtime &rt, AllegrexContext &ctx) {
         std::cerr << "[guest] " << format_guest(rt.memory(), ctx, read_cstring(rt.memory(), arg(ctx, 0), 1024u));
         kernel().finish(ctx, 0u);

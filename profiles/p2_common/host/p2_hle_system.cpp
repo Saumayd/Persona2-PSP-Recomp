@@ -81,6 +81,12 @@ void register_process(HleRegistrar &hle) {
         log_once("module:" + name, "[module] loaded stock module " + name + " (HLE)");
         kernel().finish(ctx, uid);
     });
+    // Stock firmware modules loaded by path are provided by HLE, as with sceKernelLoadModuleByID.
+    hle.bind("ModuleMgrForUser", 0x977DE386u, "sceKernelLoadModule", [](Runtime &rt, AllegrexContext &ctx) {
+        const std::string path = read_cstring(rt.memory(), arg(ctx, 0), 256u);
+        log_once("module:" + path, "[module] loaded stock module " + path + " (HLE)");
+        kernel().finish(ctx, static_cast<std::uint32_t>(kernel().allocate_uid()));
+    });
     for (const char *name : {"sceKernelStartModule", "sceKernelStopModule", "sceKernelUnloadModule"}) {
         hle.try_add("ModuleMgrForUser", name, [name](Runtime &, AllegrexContext &ctx) {
             log_once(std::string("module-op:") + name, std::string("[module] ") + name);

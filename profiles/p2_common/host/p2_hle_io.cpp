@@ -40,6 +40,7 @@ struct OpenFile {
     std::uint64_t size{};
     std::uint64_t position{};
     std::uint64_t async_result{};
+    bool close_pending{}; // sceIoCloseAsync: the fd is released when the game collects the result
     std::unique_ptr<std::fstream> host;
 };
 
@@ -310,8 +311,19 @@ void register_io(HleRegistrar &hle, const std::filesystem::path &game_dir, const
             return;
         }
         if (arg(ctx, 1) != 0u) store64(rt.memory(), arg(ctx, 1), found->second.async_result);
+        if (found->second.close_pending) io().files.erase(found);
         kernel().finish(ctx, 0u);
     };
+    hle.bind("IoFileMgrForUser", 0xFF5940B6u, "sceIoCloseAsync", [](Runtime &, AllegrexContext &ctx) {
+        auto found = io().files.find(arg(ctx, 0));
+        const std::uint32_t res = found != io().files.end() ? 0u : io_error::kBadFileDescriptor;
+        if (found != io().files.end()) {
+            found->second.async_result = 0u;
+            found->second.close_pending = true;
+        }
+        if (trace_io()) std::cerr << "[io] closeAsync fd=" << arg(ctx, 0) << " -> " << psprecomp::hex32(res) << "\n";
+        kernel().finish(ctx, res);
+    });
     hle.bind("IoFileMgrForUser", 0x3251EA56u, "sceIoPollAsync",
         [poll_async](Runtime &rt, AllegrexContext &ctx) { poll_async(rt, ctx, false); });
     hle.bind("IoFileMgrForUser", 0x35DBD746u, "sceIoWaitAsyncCB",
@@ -503,6 +515,7 @@ void register_io(HleRegistrar &hle, const std::filesystem::path &game_dir, const
 
     hle.add("sceUmdUser", "sceUmdCheckMedium", [](Runtime &, AllegrexContext &ctx) { kernel().finish(ctx, 1u); });
     hle.add("sceUmdUser", "sceUmdActivate", [](Runtime &, AllegrexContext &ctx) { kernel().finish(ctx, 0u); });
+    hle.bind("sceUmdUser", 0xE83742BAu, "sceUmdDeactivate", [](Runtime &, AllegrexContext &ctx) { kernel().finish(ctx, 0u); });
     hle.add("sceUmdUser", "sceUmdGetDriveStat", [](Runtime &, AllegrexContext &ctx) {
         constexpr std::uint32_t kPresent = 0x02u;
         constexpr std::uint32_t kReady = 0x10u;

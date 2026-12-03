@@ -57,4 +57,12 @@ if(PSPRECOMP_BUILD_TESTS AND PSPRECOMP_BUILD_PROFILE_TESTS)
     add_test(NAME p1_bootstrap_smoke COMMAND Yakumo --smoke)
     set_tests_properties(p1_bootstrap_smoke PROPERTIES PASS_REGULAR_EXPRESSION
         "Profile: p1 \\(Shin Megami Tensei: Persona\\).*Disc ID: ULUS-10432.*Bootstrap smoke OK")
+    # Needs the user's own dump and generated code, so it only exists on machines that have them.
+    if(P1_GENERATED AND EXISTS "${P1_PROFILE_DIR}/game/EBOOT.ELF")
+        add_test(NAME p1_hle_imports_covered COMMAND Yakumo "${P1_PROFILE_DIR}/game")
+        set_tests_properties(p1_hle_imports_covered PROPERTIES
+            ENVIRONMENT "P2_HEADLESS=1;P2_MUTE=1;P2_NO_CONFIG_SAVE=1;P2_STUB_TRACE=1;P2_MAX_DISPATCHES=2000000"
+            PASS_REGULAR_EXPRESSION "HLE imports: 193 total, [0-9]+ registered, 0 trace stubs"
+            TIMEOUT 60)
+    endif()
 endif()
