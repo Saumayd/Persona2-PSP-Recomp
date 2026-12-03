@@ -1,0 +1,22 @@
+# Reference notes for the Persona 1 PSP profile. Nothing in the build reads this file.
+[game]
+name = "Shin Megami Tensei: Persona"
+disc_id = "ULUS-10432"
+save_id = "ULUS10432"
+region = "NTSC-U"
+ram_mb = 64
+sim_hz = 30                # provisional: copied from Persona 2, confirm in milestone 1
+skip_install_data = true   # provisional: copied from Persona 2, confirm in milestone 1
+
+[input]
+executable = "game/EBOOT.ELF"
+game_root = "game/PSP_GAME/USRDIR"
+
+[output]
+analysis_dir = "analysis"
+generated_dir = "generated"
+
+[analysis]
+module_name = ""  # filled in milestone 1
+# Hashes of EBOOT.BIN/EBOOT.ELF, load_base, entry, gp, relocation/import/function
+# counts are recorded in milestone 1, after psp_analyze runs on the user's own dump.
