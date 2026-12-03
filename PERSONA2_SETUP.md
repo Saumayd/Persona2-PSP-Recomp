@@ -61,3 +61,22 @@ cd C:\Users\RAVINDRA.LAPTOP-EA61MHKV\Desktop\Persona2-PSP-Recomp
 .\profiles\p2ep\scripts\prepare_game.ps1 -IsoPath "PATH\TO\Persona2_EP_NPJH50581_EN.iso" -ExtractUsrdir
 .\profiles\p2ep\scripts\generate.ps1 -BuildDir "out\p2ep-win"
 ```
+
+## Optional Python decryption for local preparation
+
+The shared ISO preparation CLI accepts a trusted local Python decryptor with
+the same positional arguments as the [French localization project's reference
+script](https://github.com/Grimoire-du-Coeur/P2-IS-FR-PSP/blob/main/p2is/outils/decrypt_eboot.py).
+Install the script's dependencies in the Python environment you use for setup
+(the reference uses `cryptography`). Supply a local version configured with your
+own keys. Keep the script and its key configuration outside the checkout.
+
+```powershell
+python profiles/p2_common/tools/prepare_p2_iso.py --profile p2is --iso "<your PSP ISO>" --python-decrypt-script "<your local decrypt_eboot.py>"
+```
+
+The script receives the extracted `EBOOT.BIN` path and a temporary output
+path. It must exit successfully and emit a plaintext, little-endian MIPS ELF32.
+Use a decryptor that rejects unsupported tags and integrity failures. PRXType2
+support depends on the local script and the dump. The preparation CLI uses
+`pspdecrypt` by default and copies executables that are already plaintext.

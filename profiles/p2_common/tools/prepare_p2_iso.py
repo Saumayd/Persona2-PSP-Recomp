@@ -163,79 +163,6 @@ def stage_disc_image(source: Path, target: Path, copy: bool) -> None:
 
 
 def prepare_iso(args: argparse.Namespace, iso_path: Path, game_dir: Path) -> int:
-def import_saves(source: Path, destination: Path, profile: str) -> int:
-    """Copy complete PSP folders without replacing an existing PC slot."""
-    prefixes, data_name = SAVE_SOURCES[profile]
-    if (source / "PSP" / "SAVEDATA").is_dir():
-        source = source / "PSP" / "SAVEDATA"
-    elif (source / "SAVEDATA").is_dir():
-        source = source / "SAVEDATA"
-    candidates = [source] if (source / "PARAM.SFO").is_file() else sorted(source.iterdir())
-    matched = 0
-    destination.mkdir(parents=True, exist_ok=True)
-    for folder in candidates:
-        if not folder.is_dir() or folder.is_symlink() or not folder.name.startswith(prefixes):
-            continue
-        if not folder.name.isascii() or not all(c.isalnum() or c in "_-" for c in folder.name):
-            continue
-        files = [path for path in folder.iterdir() if path.is_file() and not path.is_symlink()]
-        if not {"PARAM.SFO", data_name}.issubset(path.name for path in files):
-            continue
-        metadata = parse_param_sfo((folder / "PARAM.SFO").read_bytes())
-        if metadata.get("SAVEDATA_DIRECTORY", folder.name) != folder.name:
-            raise ValueError(f"Save directory does not match PARAM.SFO: {folder.name}")
-        matched += 1
-        target = destination / folder.name
-        if target.exists() or target.is_symlink():
-            print(f"Skipped existing save slot: {folder.name}")
-            continue
-        with tempfile.TemporaryDirectory(prefix=".p2-import-", dir=destination) as temporary:
-            staged = Path(temporary) / folder.name
-            staged.mkdir()
-            for path in files:
-                if path.name != ".p2_meta.txt":
-                    shutil.copy2(path, staged / path.name)
-            staged.rename(target)
-        print(f"Imported PSP save: {folder.name}")
-    if not matched:
-        raise ValueError(f"No matching PSP save folders for {profile}: {source}")
-    return matched
-
-
-def iso_disc_id(path: Path) -> str:
-    with path.open("rb") as image:
-        primary = extract_iso.read_sectors(image, 16, extract_iso.SECTOR)
-        if primary[1:6] != b"CD001":
-            raise ValueError(f"Not an ISO9660 image: {path}")
-        entries: list[tuple[int, int]] = []
-
-        def find_sfo(name: str, lba: int, size: int) -> None:
-            if name == "/PSP_GAME/PARAM.SFO":
-                entries.append((lba, size))
-
-        extract_iso.walk(image, primary[156:190], "", find_sfo)
-        if len(entries) != 1 or entries[0][1] > 65536:
-            raise ValueError("Invalid or missing PSP_GAME/PARAM.SFO")
-        metadata = parse_param_sfo(extract_iso.read_sectors(image, *entries[0]))
-    return str(metadata.get("DISC_ID", "")).strip().replace("-", "")
-
-
-def stage_disc_image(source: Path, target: Path, copy: bool) -> None:
-    if target.is_file() and source.samefile(target):
-        return
-    with tempfile.TemporaryDirectory(prefix=".p2-disc-", dir=target.parent) as temporary:
-        staged = Path(temporary) / "disc.iso"
-        if not copy:
-            try:
-                os.link(source, staged)
-            except OSError:
-                shutil.copy2(source, staged)
-        else:
-            shutil.copy2(source, staged)
-        os.replace(staged, target)
-
-
-def prepare_iso(args: argparse.Namespace, iso_path: Path, game_dir: Path) -> int:
     sysdir = game_dir / "PSP_GAME" / "SYSDIR"
     ms0_savedata = game_dir / "ms0" / "PSP" / "SAVEDATA"
     game_dir.mkdir(parents=True, exist_ok=True)
@@ -275,23 +202,31 @@ def prepare_iso(args: argparse.Namespace, iso_path: Path, game_dir: Path) -> int
         shutil.copy2(eboot_bin, eboot_elf)
         print(f"EBOOT.BIN is already plaintext ELF -> copied to {eboot_elf}")
     else:
-        pspdec = find_pspdecrypt(args.pspdecrypt)
-        if not pspdec:
-            print(
-                "error: EBOOT.BIN is encrypted (~PSP) and pspdecrypt was not found. "
-                "Pass --pspdecrypt <path> or decrypt manually to game/EBOOT.ELF.",
-                file=sys.stderr,
-            )
-            return 1
-        cmd = [str(pspdec), "-o", str(eboot_elf), str(eboot_bin)]
-        print("Running:", " ".join(cmd))
-        res = subprocess.run(cmd, check=False)
-        if res.returncode != 0 or not eboot_elf.is_file():
-            print("error: pspdecrypt failed to produce EBOOT.ELF", file=sys.stderr)
-            return 1
-        if eboot_elf.read_bytes()[:4] != b"\x7fELF":
-            print("error: decrypted output is not a valid ELF32 image", file=sys.stderr)
-            return 1
+        with tempfile.TemporaryDirectory(prefix=".p2-decrypt-", dir=game_dir) as temporary:
+            output = Path(temporary) / "EBOOT.ELF"
+            if args.python_decrypt_script:
+                script = args.python_decrypt_script.resolve(strict=True)
+                if not script.is_file() or script.suffix.lower() != ".py":
+                    raise ValueError("Select a trusted local Python decryptor script (.py).")
+                cmd = [sys.executable, str(script), str(eboot_bin), str(output)]
+                tool = "Python decryptor"
+            else:
+                pspdec = find_pspdecrypt(args.pspdecrypt)
+                if not pspdec:
+                    raise ValueError("Encrypted EBOOT.BIN requires --pspdecrypt or --python-decrypt-script.")
+                cmd = [str(pspdec), "-o", str(output), str(eboot_bin)]
+                tool = "pspdecrypt"
+            print(f"Decrypting EBOOT.BIN with {tool}")
+            result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL
+                                    if args.python_decrypt_script else None, check=False, timeout=120)
+            if result.returncode != 0 or not output.is_file():
+                raise ValueError(f"{tool} failed to produce EBOOT.ELF (exit {result.returncode}).")
+            with output.open("rb") as executable:
+                header = executable.read(20)
+            if (len(header) != 20 or header[:6] != b"\x7fELF\x01\x01"
+                    or header[18:20] != b"\x08\x00"):
+                raise ValueError(f"{tool} did not produce a little-endian MIPS ELF32 executable.")
+            output.replace(eboot_elf)
     print(f"Decrypted EBOOT.ELF SHA-256: {sha256_file(eboot_elf)}")
 
     # 3. Optionally extract USRDIR assets (skipping encrypted UMD Install Data)
@@ -313,7 +248,6 @@ def prepare_iso(args: argparse.Namespace, iso_path: Path, game_dir: Path) -> int
     # 4. Place disc.iso reference
     disc_dest = game_dir / "disc.iso"
     stage_disc_image(iso_path, disc_dest, args.copy_iso)
-    stage_disc_image(iso_path, disc_dest, args.copy_iso)
     print(f"Prepared {args.profile} game workspace in: {game_dir}")
     return 0
 
@@ -322,7 +256,10 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Prepare a Persona 2 PSP ISO or import matching PSP saves.")
     parser.add_argument("--profile", required=True, choices=["p2is", "p2ep"])
     parser.add_argument("--iso", type=Path, help="Path to a user-supplied Persona 2 PSP ISO")
-    parser.add_argument("--pspdecrypt", help="Path to external pspdecrypt executable")
+    decrypt = parser.add_mutually_exclusive_group()
+    decrypt.add_argument("--pspdecrypt", help="Path to external pspdecrypt executable")
+    decrypt.add_argument("--python-decrypt-script", type=Path,
+                         help="Trusted local Python script taking EBOOT.BIN and output ELF paths")
     parser.add_argument("--extract-usrdir", action="store_true", help="Also extract USRDIR, skipping Install Data")
     parser.add_argument("--copy-iso", action="store_true", help="Copy disc.iso instead of hardlinking")
     parser.add_argument("--psp-saves", type=Path, help="A PSP save folder, SAVEDATA folder, or memory stick root")

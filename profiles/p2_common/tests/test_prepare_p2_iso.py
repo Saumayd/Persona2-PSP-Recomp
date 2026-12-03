@@ -84,6 +84,26 @@ class SetupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             prep.import_saves(folder, self.root / "wrong-title", "p2is")
 
+    def test_external_python_decryptor_validates_output_before_replacing_elf(self):
+        iso = self.root / "source.iso"
+        make_iso(iso, "ULUS-10584", b"")
+        image = bytearray(iso.read_bytes())
+        image[21 * 2048:21 * 2048 + 4] = b"~PSP"
+        iso.write_bytes(image)
+        script = self.root / "local decryptor.py"
+        game = self.root / "out"
+        args = ["--profile", "p2is", "--iso", str(iso), "--game-dir", str(game),
+                "--python-decrypt-script", str(script)]
+        elf = b"\x7fELF\x01\x01" + bytes(12) + b"\x08\x00"
+        script.write_text(f"import sys\nfrom pathlib import Path\n"
+                          f"assert Path(sys.argv[1]).read_bytes().startswith(b'~PSP')\n"
+                          f"Path(sys.argv[2]).write_bytes({elf!r})\n", encoding="utf-8")
+        self.assertEqual(prep.main(args), 0)
+        script.write_text("import sys\nfrom pathlib import Path\n"
+                          "Path(sys.argv[2]).write_bytes(b'invalid')\n", encoding="utf-8")
+        self.assertEqual(prep.main(args), 1)
+        self.assertEqual((game / "EBOOT.ELF").read_bytes(), elf)
+
     def test_reprepare_replaces_old_disc_reference(self):
         old = self.root / "old.iso"
         new = self.root / "new.iso"
