@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+import urllib.parse
 import zipfile
 import webbrowser
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[3]
 EP_PACK = "https://forums.ppsspp.org/showthread.php?tid=28838"
+ALLOWED_DOWNLOAD_HOSTS = {"gamebanana.com", "forums.ppsspp.org"}
 MAX_DOWNLOAD = 512 * 1024 * 1024
 MAX_EXTRACTED = 2 * 1024 * 1024 * 1024
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp"}
@@ -55,6 +57,9 @@ VISUAL_EDITIONS = {"p2is": {"ULUS10584"}, "p2ep": {"NPJH50581", "ULJM06081"}}
 
 
 def urlopen(url: str):
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https" or parsed.hostname not in ALLOWED_DOWNLOAD_HOSTS:
+        raise ValueError(f"Refusing network request to unapproved URL: {url}")
     request = urllib.request.Request(url, headers={"User-Agent": "Persona2Recomp-ModInstaller/1.0"})
     return urllib.request.urlopen(request, timeout=45)
 
