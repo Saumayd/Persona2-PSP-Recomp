@@ -217,11 +217,9 @@ def install_mod(mod_id: str, game_dir: Path, variant: str | None = None, source:
         if mod.kind == "textures":
             stage_textures(select_pack(extracted, mod.profile, variant), stage, mod_id)
         elif mod.kind == "movie":
-            movie = extracted / "F0141.pmf"
             base = extracted.resolve(strict=True)
-            movie = movie.resolve(strict=True)
             try:
-                movie.relative_to(base)
+                movie = ensure_within_root(extracted / "F0141.pmf", base, "Movie path")
             except ValueError as exc:
                 raise ValueError("The opening archive contains an invalid movie path.") from exc
             with movie.open("rb") as stream:
