@@ -208,7 +208,7 @@ def prepare_iso(args: argparse.Namespace, iso_path: Path, game_dir: Path) -> int
                 script = args.python_decrypt_script.resolve(strict=True)
                 if not script.is_file() or script.suffix.lower() != ".py":
                     raise ValueError("Select a trusted local Python decryptor script (.py).")
-                cmd = [sys.executable, str(script), str(eboot_bin), str(output)]
+                cmd = [args.python_decrypt_interpreter or sys.executable, str(script), str(eboot_bin), str(output)]
                 tool = "Python decryptor"
             else:
                 pspdec = find_pspdecrypt(args.pspdecrypt)
@@ -260,6 +260,7 @@ def main(argv: list[str]) -> int:
     decrypt.add_argument("--pspdecrypt", help="Path to external pspdecrypt executable")
     decrypt.add_argument("--python-decrypt-script", type=Path,
                          help="Trusted local Python script taking EBOOT.BIN and output ELF paths")
+    parser.add_argument("--python-decrypt-interpreter", help="Python interpreter for the local script")
     parser.add_argument("--extract-usrdir", action="store_true", help="Also extract USRDIR, skipping Install Data")
     parser.add_argument("--copy-iso", action="store_true", help="Copy disc.iso instead of hardlinking")
     parser.add_argument("--psp-saves", type=Path, help="A PSP save folder, SAVEDATA folder, or memory stick root")
@@ -269,6 +270,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--climax-theatre", action="store_true", help="Apply the installed author's theatre patch")
     parser.add_argument("--theatre-quests", type=Path, help="Original PSP DLC folder NPJH50329")
     args = parser.parse_args(argv)
+    if args.python_decrypt_interpreter and not args.python_decrypt_script:
+        parser.error("--python-decrypt-interpreter requires --python-decrypt-script")
     if not args.iso and not args.psp_saves:
         parser.error("provide --iso, --psp-saves, or both")
     if args.undub_patch and (not args.iso or args.profile != "p2is"):

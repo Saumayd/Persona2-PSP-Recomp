@@ -227,8 +227,11 @@ def prepare_game(args, profile: str, options: set[str], game: Path, digest: str,
                 print("Climax Theatre will be enabled. Imported Films requires the original NPJH50329 files "
                       "in the selected PSP memory stick copy.", flush=True)
         progress(35, "Preparing the PSP executable and disc image")
+        decrypt_args = (["--python-decrypt-script", str(args.python_decrypt_script),
+                         "--python-decrypt-interpreter", str(args.python_decrypt_interpreter)]
+                        if args.python_decrypt_script else ["--pspdecrypt", str(args.pspdecrypt)])
         prepared = prep.main(["--profile", profile, "--iso", str(dump), "--game-dir", str(target),
-                              "--pspdecrypt", str(args.pspdecrypt), *overrides])
+                              *decrypt_args, *overrides])
         if prepared:
             raise ValueError("Game setup failed. See the setup log for the patcher's output.")
         (target / ".source-sha256").write_text(digest, encoding="ascii")
@@ -304,8 +307,12 @@ def build_game(args, profile: str, install: Path, game: Path) -> Path:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    for path in ("dump", "work", "cmake", "ninja", "ucrt", "sdl", "pspdecrypt", "dxc"):
+    for path in ("dump", "work", "cmake", "ninja", "ucrt", "sdl", "dxc"):
         parser.add_argument("--" + path, type=Path, required=True)
+    decrypt = parser.add_mutually_exclusive_group(required=True)
+    decrypt.add_argument("--pspdecrypt", type=Path)
+    decrypt.add_argument("--python-decrypt-script", type=Path)
+    parser.add_argument("--python-decrypt-interpreter", type=Path)
     parser.add_argument("--saves", type=Path)
     parser.add_argument("--xdelta", type=Path)
     parser.add_argument("--patches", default="")
@@ -316,7 +323,17 @@ def main() -> int:
         args.saves = args.saves.resolve(strict=True) if args.saves else None
         args.cmake = validate_executable(args.cmake, {"cmake", "cmake.exe"}, "--cmake")
         args.ninja = validate_executable(args.ninja, {"ninja", "ninja.exe"}, "--ninja")
-        args.pspdecrypt = validate_executable(args.pspdecrypt, {"pspdecrypt", "pspdecrypt.exe"}, "--pspdecrypt")
+        if args.python_decrypt_script:
+            args.python_decrypt_script = args.python_decrypt_script.resolve(strict=True)
+            if not args.python_decrypt_script.is_file() or args.python_decrypt_script.suffix.lower() != ".py":
+                raise ValueError("Select a local Python script (.py).")
+            if not args.python_decrypt_interpreter:
+                raise ValueError("Select a Python interpreter for the local decryptor.")
+            args.python_decrypt_interpreter = validate_executable(
+                args.python_decrypt_interpreter, {"python", "python.exe", "python3", "python3.exe"},
+                "Decryptor Python interpreter")
+        else:
+            args.pspdecrypt = validate_executable(args.pspdecrypt, {"pspdecrypt", "pspdecrypt.exe"}, "--pspdecrypt")
         args.dxc = validate_executable(args.dxc, {"dxc", "dxc.exe"}, "--dxc")
         if args.xdelta:
             args.xdelta = validate_executable(args.xdelta, {"xdelta3", "xdelta3.exe"}, "--xdelta")
@@ -330,6 +347,9 @@ def main() -> int:
         identity = hashlib.sha256((digest + "|" + ",".join(sorted(options)) + "|" +
                                   ("|".join(prep.sha256_file(quests / name) for name in QUEST_FILES)
                                    if quests else "")).encode()).hexdigest()[:16]
+        if args.python_decrypt_script:
+            script_digest = prep.sha256_file(args.python_decrypt_script)
+            identity = hashlib.sha256(f"{identity}|python|{script_digest}".encode()).hexdigest()[:16]
         install = args.work / "Games" / f"{profile}-{identity}"
         game = install / "build/bin/game"
         game.parent.mkdir(parents=True, exist_ok=True)

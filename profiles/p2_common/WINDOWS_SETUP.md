@@ -43,3 +43,16 @@ Xbox prompt art to take precedence over the built-in overlay.
 The last run's detailed log is stored at `%LOCALAPPDATA%/Persona2Recompiler/Setup.log`.
 
 [Upgrading from the first Innocent Sin ZIP](UPGRADE_FIRST_WINDOWS_BUILD.md).
+
+## Optional Python decryptor
+
+In the launcher, open **Decryptor** and select **Use a trusted local Python
+script**. Choose your script and the Python executable from the environment
+where its dependencies are installed. The [reference script](https://github.com/Grimoire-du-Coeur/P2-IS-FR-PSP/blob/main/p2is/outils/decrypt_eboot.py)
+uses `cryptography`. Keep your script and any keys local. Setup runs the
+selected script only for an encrypted executable. The default is PSPDecrypt.
+
+The reference produced a byte-for-byte match with PSPDecrypt on the tested
+North American Innocent Sin dump. The tested translated Eternal Punishment
+dump already contained a plaintext ELF, so encrypted Eternal Punishment
+decryption with the reference script is still unverified.

@@ -2,6 +2,8 @@ param(
     [string]$Dump,
     [string]$Saves,
     [string]$Patches = "",
+    [string]$PythonDecryptScript,
+    [string]$PythonDecryptInterpreter,
     [string]$WorkRoot = (Join-Path $env:LOCALAPPDATA "Persona2Recompiler"),
     [switch]$BootstrapOnly,
     [switch]$ForcePortable
@@ -162,7 +164,13 @@ function Invoke-Setup {
     $env:Path = "$ucrt\bin;" + $env:Path
     $psp = Join-Path $managed "pspdecrypt/pspdecrypt.exe"
     $dxc = Join-Path $managed "dxc/bin/x64/dxc.exe"
-    Expand-Tool "pspdecrypt" "pspdecrypt.zip" (Split-Path $psp) $psp
+    if ($PythonDecryptScript) {
+        if (-not $PythonDecryptInterpreter) { throw "Select a Python interpreter for the local decryptor." }
+        $decrypt = @("--python-decrypt-script", $PythonDecryptScript, "--python-decrypt-interpreter", $PythonDecryptInterpreter)
+    } else {
+        Expand-Tool "pspdecrypt" "pspdecrypt.zip" (Split-Path $psp) $psp
+        $decrypt = @("--pspdecrypt", $psp)
+    }
     Expand-Tool "dxc" "dxc.zip" (Join-Path $managed "dxc") $dxc
     $delta = ""
     if (($Patches -split ",") -contains "undub") {
@@ -177,8 +185,9 @@ function Invoke-Setup {
     if (-not $Dump) { throw "Select a PSP ISO to build." }
     $arguments = @(
         (Join-Path $PSScriptRoot "setup_build.py"), "--dump", $Dump, "--work", $work, "--cmake", $cmake,
-        "--ninja", $ninja, "--ucrt", $ucrt, "--sdl", $sdl, "--pspdecrypt", $psp, "--dxc", $dxc
+        "--ninja", $ninja, "--ucrt", $ucrt, "--sdl", $sdl, "--dxc", $dxc
     )
+    $arguments += $decrypt
     if ($Saves) { $arguments += @("--saves", $Saves) }
     if ($Patches) { $arguments += @("--patches", $Patches) }
     if ($delta) { $arguments += @("--xdelta", $delta) }

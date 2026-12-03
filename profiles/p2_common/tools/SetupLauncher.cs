@@ -23,6 +23,8 @@ internal sealed class SetupLauncher : Form
 
     private readonly TextBox dump = new TextBox();
     private readonly TextBox saves = new TextBox();
+    private string decryptScript = "";
+    private string decryptPython = "";
     private readonly TextBox log = new TextBox();
     private readonly Label status = new Label();
     private readonly ProgressBar progress = new ProgressBar();
@@ -109,8 +111,30 @@ internal sealed class SetupLauncher : Form
             Text = "Choose a memory-stick copy to import PSP saves and any original Climax Theatre quests.",
             AutoSize = true, Dock = DockStyle.Top, ForeColor = Secondary, Margin = new Padding(0, 0, 0, 12)
         });
+        var decryptor = new Button();
+        ConfigureButton(decryptor, "Decryptor: pspdecrypt (default)", 300, false);
+        var decryptOptions = new ContextMenuStrip();
+        decryptOptions.Items.Add("Use pspdecrypt (default)", null, delegate {
+            decryptScript = "";
+            decryptPython = "";
+            decryptor.Text = "Decryptor: pspdecrypt (default)";
+        });
+        decryptOptions.Items.Add("Use a trusted local Python script...", null, delegate {
+            using (var script = new OpenFileDialog { Filter = "Python script (*.py)|*.py", Title = "Select your trusted local decryptor script" })
+            using (var python = new OpenFileDialog { Filter = "Python interpreter (python.exe;python3.exe)|python.exe;python3.exe",
+                                                     Title = "Select Python with the script's dependencies installed" })
+            {
+                if (script.ShowDialog(this) != DialogResult.OK || python.ShowDialog(this) != DialogResult.OK) return;
+                decryptScript = script.FileName;
+                decryptPython = python.FileName;
+                decryptor.Text = "Decryptor: " + Path.GetFileName(decryptScript);
+            }
+        });
+        decryptor.Click += delegate { decryptOptions.Show(decryptor, 0, decryptor.Height); };
+        inputButtons.Add(decryptor);
+        form.Controls.Add(decryptor);
         form.Controls.Add(new Label { Text = "Optional patches", AutoSize = true, Font = new Font(Font, FontStyle.Bold) });
-        var choices = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 123, BackColor = PanelColor, Padding = new Padding(8), AutoScroll = true };
+        var choices = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 104, BackColor = PanelColor, Padding = new Padding(8), AutoScroll = true };
         AddPatch(choices, "undub", "Japanese voices (undub)", "ULUS10584");
         AddPatch(choices, "theatre", "Climax Theatre", "ULUS10584|ULES01557");
         AddPatch(choices, "is-hd", "HD interface", "ULUS10584");
@@ -152,7 +176,7 @@ internal sealed class SetupLauncher : Form
         log.BackColor = PanelColor;
         log.ForeColor = Secondary;
         log.BorderStyle = BorderStyle.None;
-        log.Height = 92;
+        log.Height = 72;
         log.Margin = new Padding(0, 10, 0, 0);
         log.Dock = DockStyle.Top;
         form.Controls.Add(log);
@@ -318,6 +342,8 @@ internal sealed class SetupLauncher : Form
         string arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " +
             Quote(Bootstrap) + " -Dump " + Quote(dump.Text);
         if (saves.Text.Length != 0) arguments += " -Saves " + Quote(saves.Text);
+        if (decryptScript.Length != 0)
+            arguments += " -PythonDecryptScript " + Quote(decryptScript) + " -PythonDecryptInterpreter " + Quote(decryptPython);
         if (selected.Count != 0) arguments += " -Patches " + Quote(string.Join(",", selected.ToArray()));
         try
         {
