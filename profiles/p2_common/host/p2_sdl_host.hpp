@@ -94,7 +94,11 @@ private:
         std::string discord_app_id;
 
         // Visual, audio, prompts & input enhancements:
-        int gpu_backend{1};    // 0:Software, 1:Direct3D 11, 2:Vulkan, 3:Direct3D 12
+#if defined(P2_ANDROID_APP)
+        int gpu_backend{2};    // Vulkan
+#else
+        int gpu_backend{1};    // Direct3D 11
+#endif
         int internal_scale{3}; // 1..4
         bool hd_textures{true};
         int xbrz_scale{0};     // 0:Off, 2:2xBRZ, 3:3xBRZ, 4:4xBRZ, 5:MMPX 2x, 6:Eagle 2x

@@ -57,17 +57,16 @@ if(WIN32 AND EXISTS "${P2IS_PROFILE_DIR}/host/p2is.rc")
     list(APPEND P2IS_HOST_SOURCES host/p2is.rc)
 endif()
 
-add_executable(Yakumo ${P2IS_HOST_SOURCES})
+p2_add_game_target(Yakumo p2is p2is_generated ${P2IS_HOST_SOURCES})
 p2_configure_host_target(Yakumo)
 target_include_directories(Yakumo PRIVATE
     "${P2IS_PROFILE_DIR}/host")
 target_link_libraries(Yakumo PRIVATE psprecomp_core)
 set_target_properties(Yakumo PROPERTIES
-    OUTPUT_NAME p2is
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     ENABLE_EXPORTS TRUE
     WINDOWS_EXPORT_ALL_SYMBOLS TRUE)
 
-if(PSPRECOMP_BUILD_TESTS AND PSPRECOMP_BUILD_PROFILE_TESTS)
+if(PSPRECOMP_BUILD_TESTS AND PSPRECOMP_BUILD_PROFILE_TESTS AND NOT P2_ANDROID_APP)
     add_test(NAME p2is_bootstrap_smoke COMMAND Yakumo --smoke)
 endif()

@@ -28,6 +28,25 @@ if(PSPRECOMP_BUILD_TESTS AND PSPRECOMP_BUILD_PROFILE_TESTS)
     add_test(NAME p2_psp_save_tests COMMAND p2_psp_save_tests)
 endif()
 
+option(P2_ANDROID_APP "Build the Persona 2 SDLActivity native library" OFF)
+
+function(p2_add_game_target target_name profile generated_target)
+    if(P2_ANDROID_APP)
+        if(NOT ANDROID)
+            message(FATAL_ERROR "P2_ANDROID_APP requires an Android NDK toolchain")
+        endif()
+        find_package(SDL3 CONFIG REQUIRED)
+        add_library(${target_name} SHARED ${ARGN})
+        set_target_properties(${target_name} PROPERTIES OUTPUT_NAME main
+            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+        set_target_properties(psprecomp_core ${generated_target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        target_compile_definitions(${target_name} PRIVATE P2_ANDROID_APP=1)
+    else()
+        add_executable(${target_name} ${ARGN})
+        set_target_properties(${target_name} PROPERTIES OUTPUT_NAME ${profile})
+    endif()
+endfunction()
+
 function(p2_configure_host_target target_name)
     target_sources(${target_name} PRIVATE
         "${P2_COMMON_HOST_DIR}/p2_bootstrap.cpp"
@@ -95,7 +114,7 @@ function(p2_configure_host_target target_name)
     endif()
 
     find_package(SDL3 QUIET)
-    if(SDL3_FOUND AND NOT ANDROID)
+    if(SDL3_FOUND AND (NOT ANDROID OR P2_ANDROID_APP))
         target_link_libraries(${target_name} PRIVATE SDL3::SDL3)
         target_compile_definitions(${target_name} PRIVATE P2_HAS_SDL3=1)
         find_program(P2_GLSLANG_VALIDATOR NAMES glslangValidator HINTS "${_p2_mingw_bin}" "C:/msys64/ucrt64/bin")

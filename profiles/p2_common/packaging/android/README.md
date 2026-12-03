@@ -1,0 +1,52 @@
+# Persona 2 Android developer builds
+
+The Android target uses SDLActivity and an ARM64 native library. It uses the
+existing Persona 2 PSP runtime and the same generated AOT code as the desktop
+profiles. Build each title separately so its writable files and settings use
+their own app sandbox.
+
+## Windows build host
+
+Use the Android NDK, Android 35 SDK platform and build tools, CMake, Ninja,
+Python, and a JDK on PATH. Use SDL3's matching Android library and Java
+sources. See [SDL releases](https://github.com/libsdl-org/SDL/releases) and the
+`INSTALL.md` in its Android distribution for unpacking the AAR into a CMake
+prefix. A host `glslangValidator` enables the Vulkan shader build.
+
+Select `p2is` or `p2ep`. Use the host recompiler to generate that profile's
+C++ from the ELF prepared from your own dump. Pass an empty directory for a
+build-only check with the stub.
+
+```powershell
+$profile = "p2is"
+$build = "out/android-$profile"
+$generated = "<absolute path to this title's generated C++>"
+cmake -S . -B $build -G Ninja "-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake" `
+    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static `
+    -DCMAKE_BUILD_TYPE=Release "-DPSPRECOMP_PROFILE=$profile" -DP2_ANDROID_APP=ON `
+    "-D$($profile.ToUpperInvariant())_GENERATED_DIR=$generated" `
+    "-DSDL3_DIR=$sdlPrefix/lib/cmake/SDL3" -DPSPRECOMP_BUILD_TESTS=OFF
+cmake --build $build --target Yakumo -j2
+```
+
+Set `$ndk` to the NDK directory, `$sdlPrefix` to the unpacked SDL3 Android
+prefix, and `$sdlSource` to the matching SDL source checkout. Package a
+developer-signed APK with the installed SDK in `$sdk`.
+
+```powershell
+python profiles/p2_common/packaging/android/package_debug.py $profile `
+    --native "$build/bin/libmain.so" --sdl-source "$sdlSource" `
+    --sdl-library "$sdlPrefix/lib/arm64-v8a/libSDL3.so" `
+    --android-jar "$sdk/platforms/android-35/android.jar" `
+    --build-tools "$sdk/build-tools/35.0.1" --output "$build/$profile-dev.apk"
+```
+
+The package contains code and licenses. For a device run with generated game
+code, prepare your own ISO and ELF on the desktop, then put them in the
+debug APK's internal `files/game` directory using `adb shell run-as`.
+This same folder holds the writable `ms0` tree. Keep the developer signing
+key local if you want subsequent debug APKs to update that installation.
+
+This is a development target. In-app import, touch controls, Android
+ATRAC decoding through FFmpeg, and gameplay validation on a real device
+are pending. Use a controller for the initial device test.

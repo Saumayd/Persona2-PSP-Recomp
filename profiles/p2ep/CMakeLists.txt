@@ -43,17 +43,16 @@ if(WIN32 AND EXISTS "${P2EP_PROFILE_DIR}/host/p2ep.rc")
     list(APPEND P2EP_HOST_SOURCES host/p2ep.rc)
 endif()
 
-add_executable(Yakumo ${P2EP_HOST_SOURCES})
+p2_add_game_target(Yakumo p2ep p2ep_generated ${P2EP_HOST_SOURCES})
 p2_configure_host_target(Yakumo)
 target_include_directories(Yakumo PRIVATE
     "${P2EP_PROFILE_DIR}/host")
 target_link_libraries(Yakumo PRIVATE psprecomp_core)
 set_target_properties(Yakumo PROPERTIES
-    OUTPUT_NAME p2ep
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     ENABLE_EXPORTS TRUE
     WINDOWS_EXPORT_ALL_SYMBOLS TRUE)
 
-if(PSPRECOMP_BUILD_TESTS AND PSPRECOMP_BUILD_PROFILE_TESTS)
+if(PSPRECOMP_BUILD_TESTS AND PSPRECOMP_BUILD_PROFILE_TESTS AND NOT P2_ANDROID_APP)
     add_test(NAME p2ep_bootstrap_smoke COMMAND Yakumo --smoke)
 endif()

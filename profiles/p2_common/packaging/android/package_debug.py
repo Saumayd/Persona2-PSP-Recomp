@@ -1,0 +1,102 @@
+"""Package an ARM64 Persona 2 developer APK with SDLActivity."""
+import argparse
+from pathlib import Path
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from zipfile import ZipFile
+
+
+def run(*args):
+    subprocess.run([str(arg) for arg in args], check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("profile", choices=("p2is", "p2ep"))
+    for option in ("native", "sdl_source", "sdl_library", "android_jar", "build_tools", "output"):
+        parser.add_argument("--" + option.replace("_", "-"), type=Path, required=True)
+    args = parser.parse_args()
+    tools = args.build_tools.resolve(strict=True)
+    output = args.output.resolve()
+    if output.suffix.lower() != ".apk":
+        parser.error("the output filename must end in .apk")
+    for library in (args.native, args.sdl_library):
+        with library.open("rb") as handle:
+            header = handle.read(20)
+        if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\xb7\x00":
+            parser.error(f"expected an ARM64 ELF library: {library}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    app = f"io.github.saumayd.persona2.{args.profile}"
+    title = {"p2is": "Persona 2 Innocent Sin", "p2ep": "Persona 2 Eternal Punishment"}[args.profile]
+    sdl = args.sdl_source.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix=".android-", dir=output.parent) as temp:
+        work = Path(temp)
+        manifest = work / "AndroidManifest.xml"
+        manifest.write_text(f"""<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{app}" android:versionCode="1" android:versionName="0.1-dev">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+    <application android:label="{title}" android:debuggable="true" android:allowBackup="false"
+                 android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <activity android:name="org.libsdl.app.SDLActivity" android:exported="true"
+                  android:screenOrientation="sensorLandscape"
+                  android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+""", encoding="utf-8")
+        classes = work / "classes"
+        classes.mkdir()
+        android_jar = args.android_jar.resolve(strict=True)
+        java = sorted((sdl / "android-project/app/src/main/java").rglob("*.java"))
+        if not java:
+            parser.error("SDL Android Java sources are missing")
+        run("javac", "--release", "11", "-classpath", android_jar, "-d", classes, *java)
+        class_jar = work / "classes.jar"
+        with ZipFile(class_jar, "w") as archive:
+            for path in sorted(classes.rglob("*.class")):
+                archive.write(path, path.relative_to(classes).as_posix())
+        run(tools / "d8.bat", "--min-api", "29", "--lib", android_jar, "--output", work, class_jar)
+        raw = work / "raw.apk"
+        run(tools / "aapt2.exe", "link", "-I", android_jar, "--manifest", manifest, "-o", raw)
+        project = Path(__file__).resolve().parents[4]
+        with ZipFile(raw, "a") as archive:
+            archive.write(work / "classes.dex", "classes.dex")
+            archive.write(args.native, "lib/arm64-v8a/libmain.so")
+            archive.write(args.sdl_library, "lib/arm64-v8a/libSDL3.so")
+            archive.write(project / "LICENSE", "assets/licenses/Persona2.txt")
+            archive.write(sdl / "LICENSE.txt", "assets/licenses/SDL3.txt")
+            archive.write(project / "profiles/mhp3rd/third_party/tiny_aes/UNLICENSE",
+                          "assets/licenses/tiny-AES-c.txt")
+        aligned = work / "aligned.apk"
+        run(tools / "zipalign.exe", "-P", "16", "4", raw, aligned)
+        key = output.parent / "persona2-dev.keystore"
+        if not key.exists():
+            keytool = shutil.which("keytool")
+            if keytool is None and os.environ.get("JAVA_HOME"):
+                keytool = Path(os.environ["JAVA_HOME"]) / "bin/keytool.exe"
+            if not keytool:
+                version = subprocess.run(["java", "-XshowSettings:properties", "-version"],
+                                         check=True, capture_output=True, text=True)
+                home = re.search(r"(?m)^\s*java.home = (.+)$", version.stderr)
+                if home:
+                    keytool = Path(home[1].strip()) / "bin/keytool.exe"
+            if not keytool or not Path(keytool).is_file():
+                parser.error("put keytool on PATH or set JAVA_HOME to your JDK")
+            run(keytool, "-genkeypair", "-keystore", key, "-storepass", "android", "-keypass", "android",
+                "-alias", "androiddebugkey", "-keyalg", "RSA", "-validity", "3650",
+                "-dname", "CN=Persona 2 Development")
+        signed = work / "signed.apk"
+        run(tools / "apksigner.bat", "sign", "--ks", key, "--ks-pass", "pass:android", "--out", signed, aligned)
+        run(tools / "apksigner.bat", "verify", signed)
+        signed.replace(output)
+    print(output)
+
+
+if __name__ == "__main__":
+    main()

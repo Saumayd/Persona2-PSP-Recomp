@@ -1,5 +1,9 @@
 #include "p2_bootstrap.hpp"
 
+#if defined(P2_ANDROID_APP)
+#include <SDL3/SDL_main.h>
+#endif
+
 int main(int argc, char **argv) {
     const p2_psp::ProfileIdentity identity{
         .id = "p2is",

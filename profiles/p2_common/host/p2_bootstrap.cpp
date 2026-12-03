@@ -17,6 +17,11 @@
 #include <string>
 #include <string_view>
 
+#if defined(P2_ANDROID_APP)
+#include <SDL3/SDL_log.h>
+#include <SDL3/SDL_system.h>
+#endif
+
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -36,14 +41,14 @@ namespace {
 
 constexpr std::string_view kBootPath = "disc0:/PSP_GAME/SYSDIR/EBOOT.BIN";
 
-std::filesystem::path executable_dir(const char *argv0) {
+[[maybe_unused]] std::filesystem::path executable_dir(const char *argv0) {
     if (argv0 == nullptr || argv0[0] == '\0') return {};
     std::error_code ec;
     const auto exe_path = std::filesystem::weakly_canonical(std::filesystem::path(argv0), ec);
     return ec ? std::filesystem::path(argv0).parent_path() : exe_path.parent_path();
 }
 
-std::filesystem::path discover_game_dir(const ProfileIdentity &identity, const std::filesystem::path &exe_dir) {
+[[maybe_unused]] std::filesystem::path discover_game_dir(const ProfileIdentity &identity, const std::filesystem::path &exe_dir) {
     const auto is_valid = [](const std::filesystem::path &dir) {
         std::error_code ec;
         return !dir.empty() && std::filesystem::is_regular_file(dir / "EBOOT.ELF", ec);
@@ -115,7 +120,12 @@ int run_bootstrap(const ProfileIdentity &identity, int argc, char **argv) {
         freopen_s(&dummy, "CONOUT$", "w", stderr);
     }
 #endif
+#if defined(P2_ANDROID_APP)
+    const char *storage = SDL_GetAndroidInternalStoragePath();
+    const std::filesystem::path exe_dir = storage != nullptr ? storage : "";
+#else
     const std::filesystem::path exe_dir = executable_dir(argc > 0 ? argv[0] : nullptr);
+#endif
     bool smoke_only = std::getenv("P2_SMOKE") != nullptr;
     std::filesystem::path game_dir;
     for (int i = 1; i < argc; ++i) {
@@ -130,7 +140,15 @@ int run_bootstrap(const ProfileIdentity &identity, int argc, char **argv) {
         if (const char *env_dir = std::getenv("P2_GAME_DIR"); env_dir != nullptr && env_dir[0] != '\0') {
             game_dir = env_dir;
         } else if (!smoke_only) {
+#if defined(P2_ANDROID_APP)
+            if (!exe_dir.empty()) {
+                const auto candidate = exe_dir / "game";
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(candidate / "EBOOT.ELF", ec)) game_dir = candidate;
+            }
+#else
             game_dir = discover_game_dir(identity, exe_dir);
+#endif
         }
     }
 
@@ -147,8 +165,15 @@ int run_bootstrap(const ProfileIdentity &identity, int argc, char **argv) {
     if (smoke_only || game_dir.empty()) {
         const std::string msg = smoke_only
             ? "[p2-psp] Bootstrap smoke OK."
+#if defined(P2_ANDROID_APP)
+            : "[p2-psp] Place the prepared game in the app's internal files/game directory.";
+#else
             : "[p2-psp] No game_dir found (pass path to game folder or run scripts/prepare_game.ps1).";
+#endif
         std::cout << msg << "\n";
+#if defined(P2_ANDROID_APP)
+        SDL_Log("%s", msg.c_str());
+#endif
 #if defined(_WIN32)
         if (!smoke_only && std::getenv("P2_HEADLESS") == nullptr && GetStdHandle(STD_OUTPUT_HANDLE) == nullptr) {
             MessageBoxA(nullptr, msg.c_str(), identity.title.c_str(), MB_OK | MB_ICONWARNING);
@@ -232,6 +257,9 @@ int run_bootstrap(const ProfileIdentity &identity, int argc, char **argv) {
         ctx.set_gpr(4, static_cast<std::uint32_t>(kBootPath.size() + 1u));
         ctx.set_gpr(5, kBootArgumentAddress);
         kernel().start_loader_thread(ctx, image.runtime_entry());
+#if defined(P2_ANDROID_APP)
+        SDL_Log("Persona 2 %s: starting compiled PSP code", identity.id.c_str());
+#endif
 
         runtime.run(image.runtime_entry(), configured_max_dispatches(!sdl_host().active()));
         sdl_host().shutdown();
@@ -243,6 +271,9 @@ int run_bootstrap(const ProfileIdentity &identity, int argc, char **argv) {
     } catch (const std::exception &ex) {
         sdl_host().shutdown();
         std::cerr << "[p2-psp] Bootstrap error: " << ex.what() << "\n";
+#if defined(P2_ANDROID_APP)
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Persona 2 bootstrap: %s", ex.what());
+#endif
         std::cerr << kernel().describe_threads() << "\n";
         return 1;
     }
