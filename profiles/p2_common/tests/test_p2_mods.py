@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import p2_mods
+import prepare_p2_iso
 
 
 class ModInstallerTests(unittest.TestCase):
@@ -80,6 +81,14 @@ class ModInstallerTests(unittest.TestCase):
     def test_theatre_rejects_incomplete_quest_folder(self, _iso_disc_id):
         with self.assertRaisesRegex(ValueError, "quest01"):
             p2_mods.apply_theatre(self.root, self.root / "clean.iso", self.root / "quests", self.root)
+
+    @patch("prepare_p2_iso.iso_disc_id", return_value="ULUS10584")
+    def test_theatre_preserves_original_if_its_path_is_the_output(self, _iso_disc_id):
+        disc = self.root / "disc.iso"
+        disc.write_bytes(b"original")
+        self.assertEqual(prepare_p2_iso.main(["--profile", "p2is", "--game-dir", str(self.root),
+                                            "--iso", str(disc), "--climax-theatre"]), 1)
+        self.assertEqual(disc.read_bytes(), b"original")
 
 
 if __name__ == "__main__":

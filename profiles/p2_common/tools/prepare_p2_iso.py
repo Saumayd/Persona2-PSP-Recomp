@@ -304,6 +304,8 @@ def main(argv: list[str]) -> int:
                     result = prepare_iso(args, patched, game_dir)
             elif args.climax_theatre:
                 from p2_mods import apply_theatre
+                if source == (game_dir / "disc.iso").resolve():
+                    raise ValueError("Select the original ISO outside the prepared workspace so it remains available.")
                 game_dir.mkdir(parents=True, exist_ok=True)
                 with tempfile.TemporaryDirectory(prefix=".p2-theatre-", dir=game_dir) as temporary:
                     patched, quests = apply_theatre(game_dir, source, args.theatre_quests and
