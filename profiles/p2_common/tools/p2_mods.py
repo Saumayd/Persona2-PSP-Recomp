@@ -208,6 +208,7 @@ def install_mod(mod_id: str, game_dir: Path, variant: str | None = None, source:
                 verify_archive(mod, archive)
             extract_archive(archive, extracted, verified_7z=mod_id == "451629")
         elif source.is_dir():
+            source = ensure_within_root(source.resolve(strict=True), Path.home(), "Archive path")
             extracted = source
         else:
             extract_archive(source, extracted)
