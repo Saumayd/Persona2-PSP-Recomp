@@ -1,7 +1,8 @@
 set(P2IS_PROFILE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 set(P2_COMMON_DIR "${PROJECT_SOURCE_DIR}/profiles/p2_common")
 
-file(GLOB P2IS_GENERATED CONFIGURE_DEPENDS "${P2IS_PROFILE_DIR}/generated/*.cpp")
+set(P2IS_GENERATED_DIR "${P2IS_PROFILE_DIR}/generated" CACHE PATH "Innocent Sin generated code directory")
+file(GLOB P2IS_GENERATED CONFIGURE_DEPENDS "${P2IS_GENERATED_DIR}/*.cpp")
 if(P2IS_GENERATED)
     list(LENGTH P2IS_GENERATED P2IS_GENERATED_COUNT)
     message(STATUS "p2is: ${P2IS_GENERATED_COUNT} generated AOT units")
@@ -19,7 +20,7 @@ if(P2IS_GENERATED)
         foreach(_hot_unit IN ITEMS
             0000 0001 0002 0003 0004 0005 0006 0007 0008 0009 0010 0011
             0018 0024 0049 0050 0051 0106 0108 0136 0139 0142 0202 0207 0209 0210)
-            set(_hot_file "${P2IS_PROFILE_DIR}/generated/generated_unit_${_hot_unit}.cpp")
+            set(_hot_file "${P2IS_GENERATED_DIR}/generated_unit_${_hot_unit}.cpp")
             if(EXISTS "${_hot_file}")
                 set_source_files_properties("${_hot_file}" PROPERTIES COMPILE_OPTIONS "-O2;-g0")
             endif()
@@ -34,7 +35,7 @@ endif()
 add_library(p2is_generated OBJECT ${P2IS_GENERATED})
 target_include_directories(p2is_generated PRIVATE
     "${PROJECT_SOURCE_DIR}/include"
-    "${P2IS_PROFILE_DIR}/generated")
+    "${P2IS_GENERATED_DIR}")
 set_target_properties(p2is_generated PROPERTIES JOB_POOL_COMPILE psprecomp_generated)
 
 option(P2IS_RENDERER "Enable SDL3 + Vulkan renderer checks" ON)

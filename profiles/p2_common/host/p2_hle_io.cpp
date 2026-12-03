@@ -13,6 +13,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace p2_psp {
@@ -47,6 +48,9 @@ struct IoState {
     std::unique_ptr<IsoImage> disc;
     std::filesystem::path game_dir;
     std::filesystem::path memory_stick;
+    std::filesystem::path opening_movie;
+    std::uint64_t opening_movie_size{};
+    std::optional<IsoImage::Entry> original_opening;
     std::map<std::uint32_t, OpenFile> files;
     std::uint32_t next_fd{3u};
 };
@@ -123,14 +127,33 @@ bool trace_io() {
     return enabled;
 }
 
+bool is_opening_movie(const std::string &path) {
+    constexpr std::string_view opening = "psp_game/usrdir/pack/movie/f0141.pmf";
+    return path.size() == opening.size() && std::equal(path.begin(), path.end(), opening.begin(),
+        [](unsigned char a, char b) { return std::tolower(a) == b; });
+}
+
 std::int64_t open_file(const std::string &full_path, std::uint32_t flags) {
     const SplitPath split = split_path(full_path);
     OpenFile file;
     file.path = full_path;
     if (split.device == Device::Disc) {
         if ((flags & kOpenWrite) != 0u) return static_cast<std::int32_t>(io_error::kReadOnly);
-        if (io().disc) {
-            if (const auto lbn = parse_lbn_path(split.path)) {
+        const auto lbn = parse_lbn_path(split.path);
+        const auto &original = io().original_opening;
+        const bool opening = !io().opening_movie.empty() && (is_opening_movie(split.path) ||
+            (lbn && original && lbn->first == original->lba &&
+                (lbn->second == original->size || lbn->second == io().opening_movie_size)));
+        if (opening) {
+            file.host = std::make_unique<std::fstream>(io().opening_movie, std::ios::binary | std::ios::in);
+            if (*file.host) {
+                file.size = io().opening_movie_size;
+                file.kind = OpenFile::Kind::Host;
+                if (trace_io()) std::cout << "[io] Using the optional HD opening\n";
+            }
+        }
+        if (file.kind != OpenFile::Kind::Host && io().disc) {
+            if (lbn) {
                 file.kind = OpenFile::Kind::Disc;
                 file.disc_offset = lbn->first * IsoImage::kSectorSize;
                 file.size = lbn->second;
@@ -144,7 +167,7 @@ std::int64_t open_file(const std::string &full_path, std::uint32_t flags) {
             } else {
                 return static_cast<std::int32_t>(io_error::kFileNotFound);
             }
-        } else {
+        } else if (file.kind != OpenFile::Kind::Host) {
             const auto extracted = io().game_dir / split.path;
             std::error_code ec;
             if (!std::filesystem::exists(extracted, ec)) return static_cast<std::int32_t>(io_error::kFileNotFound);
@@ -237,9 +260,22 @@ void register_io(HleRegistrar &hle, const std::filesystem::path &game_dir, const
     io().files.clear();
     io().next_fd = 3u;
     io().game_dir = game_dir;
+    io().opening_movie.clear();
+    io().opening_movie_size = 0u;
+    io().original_opening.reset();
     io().memory_stick = memory_stick;
     if (!disc_image.empty() && std::filesystem::exists(disc_image)) {
         io().disc = std::make_unique<IsoImage>(disc_image);
+        const auto opening = game_dir / "mods" / "420385" / "F0141.pmf";
+        std::error_code ec;
+        const auto size = std::filesystem::file_size(opening, ec);
+        if (!ec && size != 0u) {
+            io().original_opening = io().disc->find("PSP_GAME/USRDIR/pack/movie/F0141.pmf");
+            if (io().original_opening) {
+                io().opening_movie = opening;
+                io().opening_movie_size = size;
+            }
+        }
     } else {
         io().disc.reset();
     }
@@ -389,7 +425,9 @@ void register_io(HleRegistrar &hle, const std::filesystem::path &game_dir, const
         std::uint32_t result = io_error::kFileNotFound;
         if (split.device == Device::Disc && io().disc) {
             if (const auto entry = io().disc->find(split.path)) {
-                write_stat(rt.memory(), arg(ctx, 1), entry->directory, entry->size, entry->lba);
+                const auto size = !io().opening_movie.empty() && is_opening_movie(split.path)
+                    ? io().opening_movie_size : entry->size;
+                write_stat(rt.memory(), arg(ctx, 1), entry->directory, size, entry->lba);
                 result = 0u;
             }
         } else if (split.device == Device::Disc) {

@@ -30,7 +30,7 @@ public:
     TexturePackManager() = default;
     ~TexturePackManager();
 
-    void initialize(const std::string &game_title);
+    void initialize(const std::string &game_title, const std::filesystem::path &mods_dir);
     void shutdown();
 
     void set_enabled(bool enabled) noexcept { enabled_ = enabled; }
@@ -39,10 +39,9 @@ public:
     [[nodiscard]] std::size_t entry_count() const noexcept { return hash_map_.size(); }
 
     // Computes a stable PSP texture signature and looks up an HD replacement.
-    // Returns true and fills `out` when a decoded HD texture is ready.
-    // While async decoding finishes, returns false once and completes on worker threads.
-    bool lookup_or_queue(const GuestMemory &memory, const TextureState &tex, const std::uint32_t *decoded_rgba,
-        HdTextureImage &out, std::uint64_t &out_pack_id);
+    // The returned image is owned by the manager and stays valid until shutdown.
+    const HdTextureImage *lookup_or_queue(const GuestMemory &memory, const TextureState &tex,
+        std::uint64_t &out_pack_id);
 
     // Dumps decoded base texture once per session when P2_DUMP_TEXTURES=1.
     void maybe_dump_texture(const GuestMemory &memory, const TextureState &tex, const std::uint32_t *rgba);
@@ -50,12 +49,14 @@ public:
 private:
     struct PackEntry {
         std::filesystem::path path;
+        std::filesystem::path relative_path;
         enum class State : std::uint8_t { Unloaded, Queued, Ready, Failed } state{State::Unloaded};
         HdTextureImage image;
         std::uint64_t id{};
     };
 
     void scan_directory_root(const std::filesystem::path &root);
+    void scan_mod(const std::filesystem::path &root);
     void parse_textures_ini(const std::filesystem::path &ini_path, const std::filesystem::path &pack_root);
     void worker_loop();
 
@@ -67,7 +68,6 @@ private:
     bool initialized_{false};
     bool enabled_{true};
     bool dump_enabled_{false};
-    bool ignore_address_{true};
 
     // Maps hex keys (lowercase 24-char full key, 16-char cache/addr key, or 8-char data key) -> PackEntry*
     std::unordered_map<std::string, std::size_t> hash_map_;

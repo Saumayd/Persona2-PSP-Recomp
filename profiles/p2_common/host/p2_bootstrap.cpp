@@ -187,7 +187,8 @@ int run_bootstrap(const ProfileIdentity &identity, int argc, char **argv) {
         kernel().install(runtime, module ? module->gp : 0u, load_image_end(image), user_end);
 
         const bool headless = std::getenv("P2_HEADLESS") != nullptr;
-        (void)sdl_host().initialize(identity.title, static_cast<double>(identity.sim_hz), runtime.memory(), headless);
+        (void)sdl_host().initialize(identity.title, static_cast<double>(identity.sim_hz), runtime.memory(), headless,
+            game_dir);
         if (!headless) {
             discord_presence().start(identity.discord_app_id, identity.title, identity.discord_large_image);
         }

@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -27,7 +28,8 @@ class SdlHost {
 public:
     ~SdlHost();
 
-    bool initialize(const std::string &title, double target_hz, psprecomp::GuestMemory &memory, bool headless);
+    bool initialize(const std::string &title, double target_hz, psprecomp::GuestMemory &memory, bool headless,
+        const std::filesystem::path &game_dir);
     void shutdown();
 
     [[nodiscard]] bool active() const noexcept { return window_ != nullptr; }
@@ -117,6 +119,7 @@ private:
     [[nodiscard]] std::string config_file_path() const;
 
     std::string base_title_{"Persona 2 (PSP)"};
+    std::filesystem::path mods_dir_;
     std::string dump_frame_path_;
     std::vector<std::uint64_t> dump_frames_;
     std::vector<AutoInputEvent> auto_inputs_;

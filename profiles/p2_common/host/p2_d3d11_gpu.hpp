@@ -5,6 +5,7 @@
 #include "psprecomp/guest_memory.hpp"
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,7 @@ struct HwGpuSettings {
     int prompt_style{0};   // 0=PSP/Off, 1=PlayStation, 2=Xbox, 3=Nintendo Switch
     bool hd_textures{true};
     bool vsync{true};
+    std::filesystem::path mods_dir;
 };
 
 // Direct3D 11 Hardware GPU Renderer & Post-Processing Pipeline for Persona 2 (PSP).

@@ -208,6 +208,48 @@ constexpr std::uint64_t kXxh64Prime5 = 0x27D4EB2F165667C5ull;
     return std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isxdigit(c) != 0; });
 }
 
+// PPSSPP replacement keys are independent of the legacy native dump format below.
+[[nodiscard]] std::array<std::string, 8> replacement_keys(const GuestMemory &memory, const TextureState &tex,
+    bool reduced) {
+    if (tex.width == 0u || tex.height == 0u) return {};
+    const auto stride_pixels = tex.buffer_width != 0u ? tex.buffer_width : tex.width;
+    const auto bits = texture_data_bytes(tex) * 8u / (stride_pixels * tex.height);
+    if (bits == 0u) return {};
+    const auto address = tex.address & 0x0FFFFFF0u;
+    const auto stride_bytes = stride_pixels * bits / 8u;
+    const auto row_bytes = tex.width * bits / 8u;
+    constexpr std::uint64_t seed = 0xBACD7814u;
+    std::uint32_t hash{};
+    if (stride_pixels <= tex.width) {
+        const auto bytes = (stride_bytes * (tex.height - 1u) + row_bytes) / (reduced ? 2u : 1u);
+        const auto *data = memory.raw_pointer(address, bytes);
+        if (data == nullptr || bytes == 0u) return {};
+        hash = static_cast<std::uint32_t>(xxh64(data, bytes, seed));
+    } else {
+        const auto bytes = row_bytes / (reduced ? 2u : 1u);
+        const auto *data = memory.raw_pointer(address, stride_bytes * (tex.height - 1u) + bytes);
+        if (data == nullptr || bytes == 0u) return {};
+        for (std::uint32_t row = 0u; row < tex.height; ++row)
+            hash = (hash * 11u) ^ static_cast<std::uint32_t>(xxh64(data + row * stride_bytes, bytes, seed));
+    }
+    const auto dimensions = (log2_pow2(tex.height) << 8u) | log2_pow2(tex.width);
+    std::uint32_t low = dimensions;
+    if (tex.format == TextureFormat::Clut4 || tex.format == TextureFormat::Clut8 ||
+        tex.format == TextureFormat::Clut16 || tex.format == TextureFormat::Clut32) {
+        const auto entry_bytes = tex.clut_format == 3u ? 4u : 2u;
+        const auto base_bytes = ((tex.clut_format_word >> 16u) & 0x1Fu) * 16u * entry_bytes;
+        const auto bytes = std::min(tex.clut_load_bytes + base_bytes, tex.clut_max_bytes);
+        const auto *palette = bytes == 0u ? nullptr : memory.raw_pointer(tex.clut_address & 0x0FFFFFF0u, bytes);
+        const std::uint8_t empty_palette{};
+        low ^= xxh32(palette != nullptr ? palette : &empty_palette, palette != nullptr ? bytes : 0u, 0xC0108888u)
+            ^ tex.clut_format_word;
+    }
+    const auto high = static_cast<std::uint64_t>(address) << 32u;
+    const auto data = hex8(hash);
+    return {hex16(high | low) + data, hex16(low) + data, hex16(high) + data, hex16(0u) + data,
+        hex16(high | low) + hex8(0u), hex16(low) + hex8(0u), hex16(high) + hex8(0u), data};
+}
+
 } // namespace
 
 void compute_texture_pack_keys(const GuestMemory &memory, const TextureState &tex, std::string &full_key_xxh64,
@@ -247,7 +289,7 @@ TexturePackManager::~TexturePackManager() {
     shutdown();
 }
 
-void TexturePackManager::initialize(const std::string &game_title) {
+void TexturePackManager::initialize(const std::string &game_title, const std::filesystem::path &mods_dir) {
     shutdown();
     std::error_code ec;
     std::filesystem::path base = std::filesystem::current_path(ec);
@@ -280,6 +322,11 @@ void TexturePackManager::initialize(const std::string &game_title) {
     } else if (const char *unix_home = std::getenv("HOME"); unix_home != nullptr && unix_home[0] != '\0') {
         scan_with_subfolders(std::filesystem::path(unix_home) / "Documents" / "Persona2" / "textures");
     }
+    if (game_title.find("Innocent Sin") != std::string::npos) {
+        for (const char *id : {"308752", "451629", "376821"}) scan_mod(mods_dir / id);
+    } else if (game_title.find("Eternal Punishment") != std::string::npos) {
+        for (const char *id : {"ep-ppsspp", "489695"}) scan_mod(mods_dir / id);
+    }
 
     if (!hash_map_.empty()) {
         stop_workers_ = false;
@@ -291,6 +338,18 @@ void TexturePackManager::initialize(const std::string &game_title) {
                   << textures_root_.string() << "\n";
     }
     initialized_ = true;
+}
+
+void TexturePackManager::scan_mod(const std::filesystem::path &root) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(root, ec)) return;
+    // Overlay-only packs ship replacements using the base pack's relative filenames.
+    for (auto &entry : entries_) {
+        if (!entry.relative_path.empty() && std::filesystem::is_regular_file(root / entry.relative_path, ec))
+            entry.path = root / entry.relative_path;
+    }
+    scan_directory_root(root);
+    std::cout << "[texpack] Installed mod: " << root.filename().string() << "\n";
 }
 
 void TexturePackManager::shutdown() {
@@ -335,6 +394,7 @@ void TexturePackManager::scan_directory_root(const std::filesystem::path &root) 
         if (hash_map_.contains(stem)) continue;
         PackEntry pe{};
         pe.path = entry.path();
+        pe.relative_path = rel;
         pe.id = static_cast<std::uint64_t>(entries_.size() + 1u);
         const std::size_t idx = entries_.size();
         entries_.push_back(std::move(pe));
@@ -365,12 +425,13 @@ void TexturePackManager::parse_textures_ini(const std::filesystem::path &ini_pat
         while (!v.empty() && std::isspace(static_cast<unsigned char>(v.front()))) v.erase(v.begin());
         while (!v.empty() && std::isspace(static_cast<unsigned char>(v.back()))) v.pop_back();
 
-        if (section == "options") {
-            if (k == "ignoreaddress") ignore_address_ = (to_lower_trim(v) == "true" || v == "1");
-        } else if (section == "hashes" && !k.empty() && !v.empty()) {
-            std::filesystem::path tex_path = pack_root / std::filesystem::path(v);
+        if (section == "hashes" && !k.empty() && !v.empty()) {
+            std::replace(v.begin(), v.end(), '\\', '/');
+            const std::filesystem::path relative(v);
+            if (relative.has_root_path() || std::find(relative.begin(), relative.end(), "..") != relative.end()) continue;
+            std::filesystem::path tex_path = pack_root / relative;
             std::error_code ec;
-            if (!std::filesystem::exists(tex_path, ec)) continue;
+            if (!std::filesystem::is_regular_file(tex_path, ec)) continue;
             const std::string norm_path = tex_path.generic_string();
             auto it_file = by_file.find(norm_path);
             std::size_t idx{};
@@ -379,6 +440,7 @@ void TexturePackManager::parse_textures_ini(const std::filesystem::path &ini_pat
             } else {
                 PackEntry pe{};
                 pe.path = std::move(tex_path);
+                pe.relative_path = relative;
                 pe.id = static_cast<std::uint64_t>(entries_.size() + 1u);
                 idx = entries_.size();
                 entries_.push_back(std::move(pe));
@@ -426,38 +488,47 @@ void TexturePackManager::worker_loop() {
 #endif
 }
 
-bool TexturePackManager::lookup_or_queue(const GuestMemory &memory, const TextureState &tex, const std::uint32_t *decoded_rgba,
-    HdTextureImage &out, std::uint64_t &out_pack_id) {
-    (void)decoded_rgba;
-    if (!enabled_ || hash_map_.empty()) return false;
-
-    std::string full_key, ignore_addr_key, data_hash_key, clut_data_key;
-    compute_texture_pack_keys(memory, tex, full_key, ignore_addr_key, data_hash_key, clut_data_key);
+const HdTextureImage *TexturePackManager::lookup_or_queue(const GuestMemory &memory, const TextureState &tex,
+    std::uint64_t &out_pack_id) {
+    if (!enabled_ || hash_map_.empty()) return nullptr;
 
     std::size_t idx = SIZE_MAX;
-    for (const std::string *cand : {&full_key, &ignore_addr_key, &clut_data_key, &data_hash_key}) {
-        const auto it = hash_map_.find(*cand);
-        if (it != hash_map_.end()) {
-            idx = it->second;
-            break;
+    for (const bool reduced : {true, false}) {
+        for (const auto &key : replacement_keys(memory, tex, reduced)) {
+            if (const auto it = hash_map_.find(key); it != hash_map_.end()) {
+                idx = it->second;
+                break;
+            }
+        }
+        if (idx != SIZE_MAX) break;
+    }
+    if (idx == SIZE_MAX) {
+        std::string full_key, ignore_addr_key, data_hash_key, clut_data_key;
+        compute_texture_pack_keys(memory, tex, full_key, ignore_addr_key, data_hash_key, clut_data_key);
+        for (const std::string *key : {&full_key, &ignore_addr_key, &clut_data_key, &data_hash_key}) {
+            if (const auto it = hash_map_.find(*key); it != hash_map_.end()) {
+                idx = it->second;
+                break;
+            }
         }
     }
-    if (idx == SIZE_MAX) return false;
+    if (idx == SIZE_MAX) return nullptr;
 
     std::lock_guard<std::mutex> lock(mutex_);
-    if (idx >= entries_.size()) return false;
+    if (idx >= entries_.size()) return nullptr;
     PackEntry &pe = entries_[idx];
     if (pe.state == PackEntry::State::Ready) {
-        out = pe.image;
         out_pack_id = pe.id;
-        return true;
+        return &pe.image;
     }
     if (pe.state == PackEntry::State::Unloaded) {
+        if (std::getenv("P2_TRACE_TEXTURE_PACK") != nullptr)
+            std::cout << "[texpack] Matched " << pe.path.string() << "\n";
         pe.state = PackEntry::State::Queued;
         decode_queue_.push_back(idx);
         cv_.notify_one();
     }
-    return false;
+    return nullptr;
 }
 
 void TexturePackManager::maybe_dump_texture(const GuestMemory &memory, const TextureState &tex, const std::uint32_t *rgba) {

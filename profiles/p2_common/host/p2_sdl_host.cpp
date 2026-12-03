@@ -578,6 +578,7 @@ void SdlHost::ensure_active_gpu_backend() {
     hw_cfg.texture_filter = settings_.texture_filter;
     hw_cfg.prompt_style = resolved_gpu_prompt_style();
     hw_cfg.hd_textures = settings_.hd_textures;
+    hw_cfg.mods_dir = mods_dir_;
     hw_cfg.vsync = settings_.vsync;
 
     const auto teardown_sw = [&]() {
@@ -702,7 +703,9 @@ void SdlHost::apply_window_and_graphics(bool resize_window) {
 #endif
 }
 
-bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::GuestMemory &memory, bool headless) {
+bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::GuestMemory &memory, bool headless,
+    const std::filesystem::path &game_dir) {
+    mods_dir_ = game_dir / "mods";
     shutdown();
     base_title_ = title;
     memory_ = &memory;

@@ -842,18 +842,16 @@ struct D3D11GpuBackend::Impl {
             churn_entry.first = base_key;
             if (churn_entry.second < 10) ++churn_entry.second;
         }
-        const bool is_video_or_dynamic = (churn_entry.second >= 2) ||
-            (tex.width >= 480u && tex.height >= 240u && tex.format == TextureFormat::Rgba8888);
-
-        HdTextureImage hd_img{};
+        const bool is_video = tex.width >= 480u && tex.height >= 240u && tex.format == TextureFormat::Rgba8888;
+        const bool is_render_target = targets.contains(norm_addr);
+        const HdTextureImage *hd_img = nullptr;
         std::uint64_t pack_id = 0u;
-        bool has_hd = false;
-        if (!is_video_or_dynamic && cfg.hd_textures && pack.has_entries()) {
-            has_hd = pack.lookup_or_queue(memory, tex, nullptr, hd_img, pack_id);
+        if (!is_video && !is_render_target && cfg.hd_textures && pack.has_entries()) {
+            hd_img = pack.lookup_or_queue(memory, tex, pack_id);
         }
 
-        const bool is_render_target = (targets.find(norm_addr) != targets.end());
-        const bool eligible_2d = !is_video_or_dynamic && !has_hd && !is_render_target && tex.width <= 512u && tex.height <= 512u;
+        const bool is_video_or_dynamic = hd_img == nullptr && (is_video || churn_entry.second >= 2);
+        const bool eligible_2d = !is_video_or_dynamic && hd_img == nullptr && !is_render_target && tex.width <= 512u && tex.height <= 512u;
         const int active_xbrz = (cfg.xbrz_scale >= 2 && eligible_2d) ? cfg.xbrz_scale : 0;
         const bool active_hd_detail = (cfg.hd_textures && active_xbrz == 0 && eligible_2d);
         const std::uint64_t cache_key = base_key ^ (static_cast<std::uint64_t>(active_xbrz) << 58u) ^
@@ -917,10 +915,10 @@ struct D3D11GpuBackend::Impl {
         const std::uint32_t *upload_ptr = nullptr;
         int upload_w = tex.width;
         int upload_h = tex.height;
-        if (has_hd && !hd_img.pixels.empty()) {
-            upload_ptr = hd_img.pixels.data();
-            upload_w = hd_img.width;
-            upload_h = hd_img.height;
+        if (hd_img != nullptr && !hd_img->pixels.empty()) {
+            upload_ptr = hd_img->pixels.data();
+            upload_w = hd_img->width;
+            upload_h = hd_img->height;
         } else {
             if (!decode_texture(memory, tex, raw_rgba) || raw_rgba.empty()) return nullptr;
             pack.maybe_dump_texture(memory, tex, raw_rgba.data());
@@ -1258,7 +1256,7 @@ bool D3D11GpuBackend::initialize(SDL_Window *window, const std::string &game_tit
         impl_->dev->CreateShaderResourceView(impl_->edram_tex, nullptr, &impl_->edram_srv);
     }
 
-    tex_pack_.initialize(game_title);
+    tex_pack_.initialize(game_title, settings.mods_dir);
     tex_pack_.set_enabled(settings_.hd_textures);
     return true;
 #endif

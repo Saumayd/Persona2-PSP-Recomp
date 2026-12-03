@@ -253,12 +253,19 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--psp-saves", type=Path, help="A PSP save folder, SAVEDATA folder, or memory stick root")
     parser.add_argument("--undub-patch", type=Path, help="Innocent Sin USA full-ISO .xdelta patch")
     parser.add_argument("--xdelta3", help="Path to xdelta3 executable (otherwise found on PATH)")
+    parser.add_argument("--game-dir", type=Path, help="Override the prepared workspace")
+    parser.add_argument("--climax-theatre", action="store_true", help="Apply the installed author's theatre patch")
+    parser.add_argument("--theatre-quests", type=Path, help="Original PSP DLC folder NPJH50329")
     args = parser.parse_args(argv)
     if not args.iso and not args.psp_saves:
         parser.error("provide --iso, --psp-saves, or both")
     if args.undub_patch and (not args.iso or args.profile != "p2is"):
         parser.error("--undub-patch requires the Innocent Sin USA ISO")
-    game_dir = REPO_ROOT / "profiles" / args.profile / "game"
+    if args.climax_theatre and (not args.iso or args.profile != "p2is" or args.undub_patch):
+        parser.error("--climax-theatre requires a clean Innocent Sin ISO")
+    if args.theatre_quests and not args.climax_theatre:
+        parser.error("--theatre-quests requires --climax-theatre")
+    game_dir = (args.game_dir or REPO_ROOT / "profiles" / args.profile / "game").resolve()
     try:
         if args.iso:
             source = args.iso.resolve(strict=True)
@@ -295,13 +302,28 @@ def main(argv: list[str]) -> int:
                     if iso_disc_id(patched) != "ULUS10584":
                         raise ValueError("The patched ISO must still identify as ULUS-10584.")
                     result = prepare_iso(args, patched, game_dir)
+            elif args.climax_theatre:
+                from p2_mods import apply_theatre
+                game_dir.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(prefix=".p2-theatre-", dir=game_dir) as temporary:
+                    patched, quests = apply_theatre(game_dir, source, args.theatre_quests and
+                                                   args.theatre_quests.resolve(strict=True), Path(temporary))
+                    quest_target = game_dir / "ms0" / "PSP" / "GAME" / iso_disc_id(source)
+                    if quests is not None and quest_target.exists():
+                        raise ValueError(f"Move the existing DLC directory before installing translated quests: {quest_target}")
+                    result = prepare_iso(args, patched, game_dir)
+                    if result == 0 and quests is not None:
+                        quest_target.parent.mkdir(parents=True, exist_ok=True)
+                        quests.rename(quest_target)
+                    elif result == 0:
+                        print("Climax Theatre enabled. Supply --theatre-quests to install the translated quests.")
             else:
                 result = prepare_iso(args, source, game_dir)
             if result:
                 return result
         if args.psp_saves:
             import_saves(args.psp_saves.resolve(strict=True), game_dir / "ms0" / "PSP" / "SAVEDATA", args.profile)
-    except (OSError, ValueError, struct.error, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, struct.error, subprocess.SubprocessError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0

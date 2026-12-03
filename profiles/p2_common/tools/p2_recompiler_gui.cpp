@@ -90,6 +90,7 @@ enum ControlId : int {
     kIdLblStage = 1022,
     kIdEditLog = 1023,
     kIdBtnImportSaves = 1024,
+    kIdBtnOptionalMods = 1025,
 };
 
 constexpr UINT kMsgAppendLog = WM_APP + 1;
@@ -1103,7 +1104,8 @@ void create_ui(HWND hwnd) {
     g_app.r_p2is = make(L"BUTTON", L"Persona 2: Innocent Sin", BS_AUTORADIOBUTTON | WS_GROUP, 32, 120, 255, 24, kIdRadioP2Is);
     g_app.r_p2ep = make(L"BUTTON", L"Persona 2: Eternal Punishment", BS_AUTORADIOBUTTON, 300, 120, 288, 24, kIdRadioP2Ep);
     g_app.b_import_saves = make(L"BUTTON", L"Import PSP Saves", BS_OWNERDRAW | WS_GROUP | WS_TABSTOP,
-        708, 116, 178, 30, kIdBtnImportSaves);
+        590, 116, 149, 30, kIdBtnImportSaves);
+    make(L"BUTTON", L"Optional Mods", BS_OWNERDRAW | WS_TABSTOP, 747, 116, 139, 30, kIdBtnOptionalMods);
     SetWindowTheme(g_app.r_p2is, L"", L"");
     SetWindowTheme(g_app.r_p2ep, L"", L"");
     SendMessageW(g_app.r_p2is, BM_SETCHECK, BST_CHECKED, 0);
@@ -1315,6 +1317,17 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (!p.empty()) {
                 SetWindowTextW(g_app.e_sdl, p.c_str());
                 refresh_ui_state();
+            }
+            return 0;
+        }
+        if (id == kIdBtnOptionalMods && !g_app.building.load()) {
+            const auto script = g_app.tc.source_root / "profiles" / "p2_common" / "tools" / "p2_mods.py";
+            const std::wstring params = L"\"" + script.wstring() + L"\" manager " + utf8_to_wide(selected_profile());
+            if (!is_file_ok(script) ||
+                reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd, L"open", L"pythonw.exe", params.c_str(),
+                    g_app.tc.source_root.wstring().c_str(), SW_SHOWNORMAL)) <= 32) {
+                MessageBoxW(hwnd, L"Locate the recompiler source and install Python with Tkinter and PATH support.",
+                    L"Optional Mods", MB_OK | MB_ICONINFORMATION);
             }
             return 0;
         }
