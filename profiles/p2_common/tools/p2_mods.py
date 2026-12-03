@@ -227,6 +227,12 @@ def install_mod(mod_id: str, game_dir: Path, variant: str | None = None, source:
                     raise ValueError("The opening archive does not contain a PSP movie.")
             shutil.copy2(movie, stage / "F0141.pmf")
         else:
+            if not archive.is_file():
+                raise ValueError("The DLC archive path must be a regular file.")
+            if archive.suffix.lower() != ".zip":
+                raise ValueError("The DLC archive must be a .zip file.")
+            if mod.size and mod.checksum:
+                verify_archive(mod, archive)
             shutil.copy2(archive, stage / "patcher.zip")
         stage.rename(target)
     print(f"Installed {mod.title}: {target}")
