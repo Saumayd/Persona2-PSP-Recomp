@@ -1,7 +1,14 @@
 #!/bin/sh
 # Rejects commits that stage game data, even when forced past .gitignore with `git add -f`.
 # Enable once per clone: git config core.hooksPath .githooks
-blocked=$(git diff --cached --name-only --diff-filter=ACMR | grep -iE \
+# CI runs it with --tracked to scan every tracked file instead of the staged changes.
+# -z keeps non-ASCII names unquoted so the patterns below can match them.
+if [ "$1" = "--tracked" ]; then
+    files=$(git ls-files -z | tr '\0' '\n')
+else
+    files=$(git diff --cached --name-only -z --diff-filter=d | tr '\0' '\n')
+fi
+blocked=$(printf '%s\n' "$files" | grep -iE \
     '\.(iso|cso|elf|pbp|prx)$|(^|/)(EBOOT\.BIN|DATA\.BIN|PARAM\.SFO)$|^profiles/[^/]+/(game|generated)/|(^|/)PSP_GAME/')
 if [ -n "$blocked" ]; then
     echo "pre-commit: refusing to commit game data:" >&2

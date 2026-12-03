@@ -34,6 +34,10 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check tracked files for game data
+        shell: bash
+        run: sh .githooks/pre-commit --tracked && sh scripts/ci/test_pre_commit_guard.sh
+
       - name: Set up Java for compiler contract tests
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
