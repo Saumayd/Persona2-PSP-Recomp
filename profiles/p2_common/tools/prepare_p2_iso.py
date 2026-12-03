@@ -274,12 +274,23 @@ def main(argv: list[str]) -> int:
                 raise ValueError(f"The ISO does not match {args.profile}. Expected: {', '.join(sorted(expected))}.")
             if args.undub_patch:
                 patch = args.undub_patch.resolve(strict=True)
-                decoder_candidate = args.xdelta3 or shutil.which("xdelta3")
+                if args.xdelta3:
+                    candidate_name = args.xdelta3.strip()
+                    if (
+                        not candidate_name
+                        or Path(candidate_name).is_absolute()
+                        or "/" in candidate_name
+                        or "\\" in candidate_name
+                    ):
+                        raise ValueError("--xdelta3 must be a command name (no path components).")
+                    decoder_candidate = shutil.which(candidate_name)
+                else:
+                    decoder_candidate = shutil.which("xdelta3")
                 if not decoder_candidate:
-                    raise ValueError("xdelta3 was not found. Pass --xdelta3 or add it to PATH.")
-                decoder_path = Path(decoder_candidate).expanduser().resolve(strict=True)
+                    raise ValueError("xdelta3 was not found on PATH. Pass --xdelta3 with a command name or add it to PATH.")
+                decoder_path = Path(decoder_candidate).resolve(strict=True)
                 if decoder_path.name.lower() not in {"xdelta3", "xdelta3.exe"}:
-                    raise ValueError("--xdelta3 must point to an xdelta3 executable.")
+                    raise ValueError("--xdelta3 must resolve to an xdelta3 executable.")
                 if not os.access(decoder_path, os.X_OK):
                     raise ValueError("xdelta3 is not executable.")
                 if iso_disc_id(source) != "ULUS10584":

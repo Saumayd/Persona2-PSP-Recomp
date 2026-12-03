@@ -2,6 +2,7 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -99,6 +100,8 @@ class SetupTests(unittest.TestCase):
     def test_full_undub_setup_uses_patched_iso(self):
         env_xdelta3 = os.getenv("P2_TEST_XDELTA3")
         if env_xdelta3:
+            if not re.fullmatch(r"[A-Za-z0-9._/\-:\\ ]+", env_xdelta3):
+                self.skipTest("P2_TEST_XDELTA3 contains invalid characters")
             xdelta3_path = Path(env_xdelta3).expanduser().resolve()
             if not (xdelta3_path.is_file() and os.access(xdelta3_path, os.X_OK)):
                 self.skipTest("P2_TEST_XDELTA3 must point to an existing executable")
