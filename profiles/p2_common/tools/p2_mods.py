@@ -176,13 +176,6 @@ def install_mod(mod_id: str, game_dir: Path, variant: str | None = None, source:
     if mod.kind == "dlc" and disc_id not in {"ULUS10584", "ULES01557"}:
         raise ValueError("Climax Theatre enabler requires a clean North American or European Innocent Sin ISO.")
     mods_dir = game_dir / "mods"
-    if source is not None:
-        safe_root = mods_dir.resolve()
-        candidate = source.resolve(strict=True)
-        try:
-            candidate.relative_to(safe_root)
-        except ValueError as exc:
-            raise ValueError(f"--archive must be inside {safe_root}") from exc
     target = mods_dir / mod_id
     if target.exists():
         raise ValueError(f"{mod.title} is already installed. Remove it before selecting a different variant.")
@@ -190,6 +183,10 @@ def install_mod(mod_id: str, game_dir: Path, variant: str | None = None, source:
         raise ValueError("Install Innocent Sin HD UI (308752) first. The portrait edits reuse its texture mappings.")
     if not mod.file_id and source is None:
         raise ValueError(f"Download the author's archive at {EP_PACK}, then use --archive <ZIP> or <extracted folder>.")
+    # The picker and --archive select a local input, commonly in Downloads.
+    # Installation always writes under mods_dir, through a temporary staging directory.
+    if source is not None:
+        source = source.resolve(strict=True)
     mods_dir.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".install-", dir=mods_dir) as temporary:
         work = Path(temporary)
