@@ -65,9 +65,10 @@ def urlopen(url: str):
 
 
 def verify_archive(mod: Mod, path: Path) -> None:
-    if path.stat().st_size != mod.size:
+    safe_path = ensure_within_root(path.resolve(strict=True), Path.home(), "Archive path")
+    if safe_path.stat().st_size != mod.size:
         raise ValueError("The archive does not match the verified GameBanana file size.")
-    with path.open("rb") as stream:
+    with safe_path.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != mod.checksum:
             raise ValueError("The archive does not match the verified GameBanana SHA-256.")
 
