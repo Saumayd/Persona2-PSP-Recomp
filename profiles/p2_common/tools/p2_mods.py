@@ -398,7 +398,10 @@ def main() -> int:
         if args.command == "remove":
             shutil.rmtree(game_dir / "mods" / args.mod_id)
         else:
-            install_mod(args.mod_id, game_dir, args.variant, args.archive and args.archive.resolve(strict=True))
+            archive = args.archive.resolve(strict=True) if args.archive else None
+            if archive is not None:
+                archive = ensure_within_root(archive, Path.home(), "Archive path")
+            install_mod(args.mod_id, game_dir, args.variant, archive)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.SubprocessError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
