@@ -23,11 +23,19 @@ $build = "out/android-$profile"
 $generated = "<absolute path to this title's generated C++>"
 cmake -S . -B $build -G Ninja "-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake" `
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static `
-    -DCMAKE_BUILD_TYPE=Release "-DPSPRECOMP_PROFILE=$profile" -DP2_ANDROID_APP=ON `
+    -DCMAKE_BUILD_TYPE=Release -DPSPRECOMP_GENERATED_OPT_LEVEL=2 `
+    "-DPSPRECOMP_PROFILE=$profile" -DP2_ANDROID_APP=ON `
     "-D$($profile.ToUpperInvariant())_GENERATED_DIR=$generated" `
     "-DSDL3_DIR=$sdlPrefix/lib/cmake/SDL3" -DPSPRECOMP_BUILD_TESTS=OFF
 cmake --build $build --target Yakumo -j2
 ```
+
+If you reuse a build directory, keep the generated-code optimization flag.
+CMake Release mode alone leaves an earlier cached `PSPRECOMP_GENERATED_OPT_LEVEL=0`
+in effect. Innocent Sin optimizes its known hot units at that level on
+Android while leaving the rest unoptimized for quicker iteration. Use
+level 2 to optimize every unit, or set `P2IS_ANDROID_HOT_CODE_OPT=OFF`
+for a completely unoptimized diagnostic build.
 
 Set `$ndk` to the NDK directory, `$sdlPrefix` to the unpacked SDL3 Android
 prefix, and `$sdlSource` to the matching SDL source checkout. Package a

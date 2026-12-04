@@ -2,6 +2,10 @@ set(P2IS_PROFILE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 set(P2_COMMON_DIR "${PROJECT_SOURCE_DIR}/profiles/p2_common")
 
 set(P2IS_GENERATED_DIR "${P2IS_PROFILE_DIR}/generated" CACHE PATH "Innocent Sin generated code directory")
+if(ANDROID)
+    option(P2IS_ANDROID_HOT_CODE_OPT
+        "Optimize known Innocent Sin hot units when using the Android quick build" ON)
+endif()
 file(GLOB P2IS_GENERATED CONFIGURE_DEPENDS "${P2IS_GENERATED_DIR}/*.cpp")
 if(P2IS_GENERATED)
     list(LENGTH P2IS_GENERATED P2IS_GENERATED_COUNT)
@@ -16,10 +20,15 @@ if(P2IS_GENERATED)
         set(P2IS_GENERATED_OPTIONS "-O${PSPRECOMP_GENERATED_OPT_LEVEL};-g0")
     endif()
     set_source_files_properties(${P2IS_GENERATED} PROPERTIES COMPILE_OPTIONS "${P2IS_GENERATED_OPTIONS}")
-    if(NOT MSVC AND NOT PSPRECOMP_GENERATED_OPT_LEVEL STREQUAL "0")
-        foreach(_hot_unit IN ITEMS
+    if(NOT MSVC AND (NOT PSPRECOMP_GENERATED_OPT_LEVEL STREQUAL "0" OR
+       (ANDROID AND P2_ANDROID_APP AND P2IS_ANDROID_HOT_CODE_OPT)))
+        set(_p2is_hot_units
             0000 0001 0002 0003 0004 0005 0006 0007 0008 0009 0010 0011
             0018 0024 0049 0050 0051 0106 0108 0136 0139 0142 0202 0207 0209 0210)
+        if(ANDROID AND P2_ANDROID_APP)
+            list(APPEND _p2is_hot_units 0212)
+        endif()
+        foreach(_hot_unit IN LISTS _p2is_hot_units)
             set(_hot_file "${P2IS_GENERATED_DIR}/generated_unit_${_hot_unit}.cpp")
             if(EXISTS "${_hot_file}")
                 set_source_files_properties("${_hot_file}" PROPERTIES COMPILE_OPTIONS "-O2;-g0")

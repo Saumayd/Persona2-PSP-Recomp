@@ -31,6 +31,12 @@ endif()
 set(P2_ANDROID_FFMPEG_ROOT "" CACHE PATH "Android FFmpeg SDK prefix")
 option(P2_ANDROID_APP "Build the Persona 2 SDLActivity native library" OFF)
 
+if(P2_ANDROID_APP AND CMAKE_BUILD_TYPE STREQUAL "Release" AND PSPRECOMP_GENERATED_OPT_LEVEL STREQUAL "0")
+    message(WARNING
+        "Android Release is using -O0 for some or all generated PSP code. "
+        "Use -DPSPRECOMP_GENERATED_OPT_LEVEL=2 for full optimization.")
+endif()
+
 function(p2_add_game_target target_name profile generated_target)
     if(P2_ANDROID_APP)
         if(NOT ANDROID)
