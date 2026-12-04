@@ -5,6 +5,9 @@
 
 #if defined(P2_HAS_SDL3)
 #include <SDL3/SDL.h>
+#if defined(P2_ANDROID_APP)
+#include <jni.h>
+#endif
 #endif
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -275,7 +278,7 @@ struct TouchButton {
     const char *label;
 };
 
-auto mobile_buttons(float w, float h) {
+auto mobile_buttons(float w, float h, int size, bool left_handed) {
     constexpr float step = 32.0f;
     constexpr float pad = 36.0f;
     constexpr float face = 35.0f;
@@ -284,10 +287,10 @@ auto mobile_buttons(float w, float h) {
     const float left = edge + step;
     const float right = w - edge - step - face;
     const float middle = bottom - pad - step;
-    return std::array<TouchButton, 13>{{
+    std::array<TouchButton, 13> buttons{{
         {left,middle-step,pad,pad,psp_button::kUp,"^"},
-        {left-step,middle,pad,pad,psp_button::kLeft,"<"},
-        {left+step,middle,pad,pad,psp_button::kRight,">"},
+        {left+(left_handed ? step : -step),middle,pad,pad,psp_button::kLeft,"<"},
+        {left+(left_handed ? -step : step),middle,pad,pad,psp_button::kRight,">"},
         {left,middle+step,pad,pad,psp_button::kDown,"v"},
         {right,middle-step,face,face,psp_button::kTriangle,"TRI"},
         {right-step,middle,face,face,psp_button::kSquare,"SQ"},
@@ -299,6 +302,36 @@ auto mobile_buttons(float w, float h) {
         {w/2+4,bottom-20,64,20,psp_button::kStart,"Start"},
         {w/2-42,12,84,24,0u,"Settings"},
     }};
+    constexpr float sizes[]{0.86f, 1.0f, 1.18f};
+    const float scale = sizes[size];
+    for (auto &button : buttons) {
+        if (button.mask == 0u || button.mask == psp_button::kSelect || button.mask == psp_button::kStart)
+            continue;
+        const float anchor = button.x < w / 2 ? edge : w - edge;
+        button.x = anchor + (button.x - anchor) * scale;
+        button.y = bottom + (button.y - bottom) * scale;
+        button.w *= scale;
+        button.h *= scale;
+        if (left_handed && button.mask != psp_button::kLTrigger && button.mask != psp_button::kRTrigger)
+            button.x = w - button.x - button.w;
+    }
+    return buttons;
+}
+
+void mobile_touch_feedback() {
+    auto *env = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
+    if (env == nullptr) return;
+    auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    if (activity == nullptr) return;
+    const jclass type = env->GetObjectClass(activity);
+    if (type != nullptr) {
+        if (const jmethodID method = env->GetMethodID(type, "p2TouchFeedback", "()V"))
+            env->CallVoidMethod(activity, method);
+        env->DeleteLocalRef(type);
+    }
+    // Developer builds may be running with an older SDLActivity.
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->DeleteLocalRef(activity);
 }
 
 struct MobileMenu {
@@ -321,7 +354,7 @@ constexpr MobileOption mobile_audio[] = {
 };
 constexpr const char *mobile_tabs[] = {"Video", "Audio", "Touch", "Controller", "Filters"};
 constexpr int mobile_tab_count = static_cast<int>(std::size(mobile_tabs));
-constexpr int mobile_row_counts[] = {6, 2, 2, 3, 2};
+constexpr int mobile_row_counts[] = {6, 2, 6, 3, 2};
 constexpr const char *mobile_aspect_modes[] = {"Original PSP", "Integer scale", "Stretch to fill", "Crop to fill"};
 #endif
 
@@ -445,6 +478,10 @@ void SdlHost::load_config() {
         else if (key == "scaling_mode") settings_.scaling_mode = std::clamp(val, 0, 3);
 #if defined(P2_ANDROID_APP)
         else if (key == "touch_auto_fade") touch_auto_fade_ = val != 0;
+        else if (key == "touch_size") touch_size_ = std::clamp(val, 0, 2);
+        else if (key == "touch_left_handed") touch_left_handed_ = val != 0;
+        else if (key == "touch_haptics") touch_haptics_ = val != 0;
+        else if (key == "mobile_keep_awake") mobile_keep_awake_ = val != 0;
 #endif
         else if (key == "texture_filter") settings_.texture_filter = std::clamp(val, 0, 4);
         else if (key == "frame_gen") settings_.frame_gen = std::clamp(val, 0, 2);
@@ -490,6 +527,10 @@ void SdlHost::save_config(bool force_user_save) const {
             << "scaling_mode=" << settings_.scaling_mode << "\n"
 #if defined(P2_ANDROID_APP)
             << "touch_auto_fade=" << touch_auto_fade_ << "\n"
+            << "touch_size=" << touch_size_ << "\n"
+            << "touch_left_handed=" << touch_left_handed_ << "\n"
+            << "touch_haptics=" << touch_haptics_ << "\n"
+            << "mobile_keep_awake=" << mobile_keep_awake_ << "\n"
 #endif
             << "texture_filter=" << settings_.texture_filter << "\n"
             << "frame_gen=" << settings_.frame_gen << "\n"
@@ -906,6 +947,10 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
     }
 
     load_config();
+#if defined(P2_ANDROID_APP)
+    if (mobile_keep_awake_) SDL_DisableScreenSaver();
+    else SDL_EnableScreenSaver();
+#endif
     skip_auto_save_ = (!dump_frame_path_.empty() || max_frames_ > 0u || std::getenv("P2_NO_CONFIG_SAVE") != nullptr);
     if (target_hz >= 55.0 && settings_.framerate_mode == 0) settings_.framerate_mode = 1;
     if (std::getenv("P2_UNLOCK_FPS") != nullptr) {
@@ -1313,8 +1358,21 @@ void SdlHost::pump_events(bool force) {
         } else if (menu_tab_ == 1 && row < mobile_row_counts[1]) {
             adjust_menu_item(mobile_audio[row].index, delta);
         } else if (menu_tab_ == 2 && row < mobile_row_counts[2]) {
-            if (row == 0) settings_.show_control_hints = !settings_.show_control_hints;
-            else touch_auto_fade_ = !touch_auto_fade_;
+            switch (row) {
+            case 0: settings_.show_control_hints = !settings_.show_control_hints; break;
+            case 1: touch_auto_fade_ = !touch_auto_fade_; break;
+            case 2: touch_size_ = wrap_index(touch_size_, delta, 3); break;
+            case 3: touch_left_handed_ = !touch_left_handed_; break;
+            case 4:
+                touch_haptics_ = !touch_haptics_;
+                if (touch_haptics_) mobile_touch_feedback();
+                break;
+            case 5:
+                mobile_keep_awake_ = !mobile_keep_awake_;
+                if (mobile_keep_awake_) SDL_DisableScreenSaver();
+                else SDL_EnableScreenSaver();
+                break;
+            }
             save_config(true);
         } else if (menu_tab_ == 3) {
             if (row == 0) {
@@ -1418,7 +1476,7 @@ void SdlHost::pump_events(bool force) {
                 }
             } else {
                 std::uint32_t mask = 0u;
-                for (const auto &button : mobile_buttons(ui_logical_w_, ui_logical_h_)) {
+                for (const auto &button : mobile_buttons(ui_logical_w_, ui_logical_h_, touch_size_, touch_left_handed_)) {
                     if (!point_in_rect(x,y,button.x,button.y,button.w,button.h)) continue;
                     if (button.mask == 0u && down) {
                         settings_open_ = true;
@@ -1433,7 +1491,10 @@ void SdlHost::pump_events(bool force) {
                 }
                 if (!settings_open_) {
                     touch_fingers_[finger] = mask;
-                    if (down) touch_pressed_ |= mask;
+                    if (down && mask != 0u) {
+                        touch_pressed_ |= mask;
+                        if (touch_haptics_) mobile_touch_feedback();
+                    }
                 }
             }
             continue;
@@ -1827,7 +1888,7 @@ void SdlHost::render_overlay(int backend_kind) {
                                       [](const auto &finger) { return finger.second != 0u; });
         const float opacity = touch_auto_fade_ && !held ?
             1.0f - 0.80f * std::clamp((idle - 3.0f) / 0.65f, 0.0f, 1.0f) : 1.0f;
-        for (const auto &item : mobile_buttons(ui_logical_w_, ui_logical_h_)) {
+        for (const auto &item : mobile_buttons(ui_logical_w_, ui_logical_h_, touch_size_, touch_left_handed_)) {
             if (item.mask != 0u && !settings_.show_control_hints) continue;
             const bool pressed = (last_pad_.buttons & item.mask) != 0u;
             const float alpha = item.mask == 0u ? std::max(opacity, 0.65f) : opacity;
@@ -1877,7 +1938,11 @@ void SdlHost::render_overlay(int backend_kind) {
         } else if (menu_tab_==2) {
             option(0,"On-screen controls",settings_.show_control_hints ? "On" : "Off");
             option(1,"Fade when idle",touch_auto_fade_ ? "After 3 seconds" : "Off");
-            draw_text(m.x+16,m.y+115,"Touch to bring back the controls.",225,236,255,255);
+            constexpr const char *sizes[]{"Small", "Standard", "Large"};
+            option(2,"Control size",sizes[touch_size_]);
+            option(3,"D-pad side",touch_left_handed_ ? "Right" : "Left");
+            option(4,"Touch vibration",touch_haptics_ ? "On" : "Off");
+            option(5,"Keep screen awake",mobile_keep_awake_ ? "On" : "Off");
         } else if (menu_tab_ == 3) {
             const auto connected = input_.active_controller_summary();
             const auto action = static_cast<GameAction>(mobile_pad_action_);

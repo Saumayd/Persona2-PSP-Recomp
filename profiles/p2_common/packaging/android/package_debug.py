@@ -41,7 +41,8 @@ def main():
         manifest = work / "AndroidManifest.xml"
         manifest.write_text(f"""<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{app}" android:versionCode="1" android:versionName="0.1-dev">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
-    <application android:label="{title}" android:debuggable="true" android:allowBackup="false"
+    <application android:label="{title}" android:icon="@mipmap/launcher"
+                 android:debuggable="true" android:allowBackup="false"
                  android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
         <activity android:name="org.libsdl.app.SDLActivity" android:exported="true"
                   android:screenOrientation="sensorLandscape"
@@ -69,9 +70,21 @@ def main():
             parser.error("unsupported SDLActivity thread declaration")
         # Generated Allegrex calls can nest across large AOT units.
         tuned_activity = work / activity.name
-        tuned_activity.write_text(source.replace(
-            original_thread, 'new Thread(null, new SDLMain(), "SDLThread", 64L * 1024 * 1024)'),
-            encoding="utf-8")
+        source = source.replace(
+            original_thread, 'new Thread(null, new SDLMain(), "SDLThread", 64L * 1024 * 1024)')
+        haptics = """
+    public void p2TouchFeedback() {
+        runOnUiThread(() -> getWindow().getDecorView().performHapticFeedback(
+                android.view.HapticFeedbackConstants.KEYBOARD_TAP));
+    }
+"""
+        # SDLActivity.java also declares helper classes. Insert into SDLActivity itself.
+        activity_start = source.find("public class SDLActivity")
+        activity_body = source.find("{", activity_start)
+        if activity_start < 0 or activity_body < 0:
+            parser.error("could not locate the SDLActivity class")
+        tuned_activity.write_text(source[:activity_body + 1] + haptics + source[activity_body + 1:],
+                                  encoding="utf-8")
         java[java.index(activity)] = tuned_activity
         run("javac", "--release", "11", "-classpath", android_jar, "-d", classes, *java)
         class_jar = work / "classes.jar"
@@ -80,7 +93,10 @@ def main():
                 archive.write(path, path.relative_to(classes).as_posix())
         run(tools / "d8.bat", "--min-api", "29", "--lib", android_jar, "--output", work, class_jar)
         raw = work / "raw.apk"
-        run(tools / "aapt2.exe", "link", "-I", android_jar, "--manifest", manifest, "-o", raw)
+        resources = work / "launcher-resources.zip"
+        icons = Path(__file__).resolve().parent / "icons" / args.profile
+        run(tools / "aapt2.exe", "compile", "--dir", icons, "-o", resources)
+        run(tools / "aapt2.exe", "link", "-I", android_jar, "--manifest", manifest, "-o", raw, resources)
         project = Path(__file__).resolve().parents[4]
         with ZipFile(raw, "a") as archive:
             archive.write(work / "classes.dex", "classes.dex")

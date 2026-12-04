@@ -74,8 +74,10 @@ decoders and license notice.
 ## Playing on Android
 
 The white on-screen controls dim after three seconds without a tap and
-brighten when touched. Use Settings > Touch to turn off fading or hide the
-controls while playing with a gamepad.
+brighten when touched. Settings > Touch lets you choose a button size,
+move the D-pad to the right, or hide the overlay when using a gamepad.
+Touch vibration follows Android's system haptic setting. Keep screen awake
+prevents the display from timing out while the game is in the foreground.
 
 Settings > Video > Aspect ratio applies immediately. Choose Original PSP,
 Integer scale, Stretch to fill, or Crop to fill. Vulkan and Software take

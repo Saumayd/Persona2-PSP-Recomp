@@ -144,6 +144,10 @@ private:
     std::unordered_map<std::int64_t, std::uint32_t> touch_fingers_;
     std::uint32_t touch_pressed_{};
     bool touch_auto_fade_{true};
+    bool touch_left_handed_{};
+    bool touch_haptics_{};
+    bool mobile_keep_awake_{true};
+    int touch_size_{1};
     int mobile_pad_action_{};
     std::chrono::steady_clock::time_point last_touch_activity_{std::chrono::steady_clock::now()};
 #endif
