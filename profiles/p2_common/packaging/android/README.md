@@ -95,3 +95,22 @@ button row to select an action, then choose Change binding and press the
 desired button or move the desired stick. Restore the default mappings with
 Reset bindings. You can navigate Settings using the controller shoulders,
 D-pad, confirm and back buttons.
+
+## Reuse PC mods and scenario content
+
+Copy your PC installation's `game/mods` directories into Android
+`files/game/mods` using the debug app's `adb shell run-as` access. Enable
+**HD textures** in **Settings > Video**, select Vulkan, and restart the app
+after changing the pack files. The HD opening for Eternal Punishment is
+picked up automatically from `mods/420385/F0141.pmf`.
+
+Climax Theatre uses the same prepared Innocent Sin disc, ELF, and guest
+source as the PC port. Build Android from the generated code for that
+patched ELF. Copy the paired disc and ELF into `files/game` and the imported
+quest directory into `files/game/ms0/PSP/GAME`. Keep existing
+`ms0/PSP/SAVEDATA` directories when copying the content.
+
+Tatsuya's Scenario is part of the PSP edition of Eternal Punishment.
+Use your Japanese PSP dump or the English-patched PSP dump and its
+matching generated guest code. In the English patch, the full scenario
+unlocks through Nanjo's route.

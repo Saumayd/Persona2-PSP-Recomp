@@ -104,6 +104,9 @@ def main():
             archive.write(args.sdl_library, "lib/arm64-v8a/libSDL3.so")
             archive.write(project / "LICENSE", "assets/licenses/Persona2.txt")
             archive.write(sdl / "LICENSE.txt", "assets/licenses/SDL3.txt")
+            stb = (project / "profiles/mhp3rd/third_party/stb_image.h").read_text(encoding="utf-8")
+            stb_license = stb[stb.index("This software is available under 2 licenses"):]
+            archive.writestr("assets/licenses/stb_image.txt", stb_license.rsplit("*/", 1)[0].strip() + "\n")
             archive.write(project / "profiles/mhp3rd/third_party/tiny_aes/UNLICENSE",
                           "assets/licenses/tiny-AES-c.txt")
             if args.ffmpeg_prefix:

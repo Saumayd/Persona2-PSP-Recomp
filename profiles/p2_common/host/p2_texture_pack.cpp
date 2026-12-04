@@ -14,6 +14,15 @@
 #include <SDL3/SDL.h>
 #endif
 
+#if defined(P2_ANDROID_APP)
+#include <atomic>
+#include <memory>
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_MAX_DIMENSIONS 4096
+#include "../../mhp3rd/third_party/stb_image.h"
+#endif
+
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -336,6 +345,9 @@ void TexturePackManager::initialize(const std::string &game_title, const std::fi
         }
         std::cout << "[texpack] Loaded " << hash_map_.size() << " HD texture mappings from "
                   << textures_root_.string() << "\n";
+#if defined(P2_ANDROID_APP)
+        SDL_Log("Persona 2 HD textures: %zu mappings loaded", hash_map_.size());
+#endif
     }
     initialized_ = true;
 }
@@ -546,7 +558,20 @@ void TexturePackManager::maybe_dump_texture(const GuestMemory &memory, const Tex
 }
 
 bool TexturePackManager::load_image_rgba(const std::filesystem::path &path, HdTextureImage &out) {
-#if !defined(_WIN32)
+#if defined(P2_ANDROID_APP)
+    int width = 0, height = 0;
+    const std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
+        stbi_load(path.c_str(), &width, &height, nullptr, STBI_rgb_alpha), stbi_image_free);
+    if (!pixels || width <= 0 || height <= 0) return false;
+    out.width = width;
+    out.height = height;
+    out.pixels.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
+    std::memcpy(out.pixels.data(), pixels.get(), out.pixels.size() * sizeof(std::uint32_t));
+    static std::atomic_flag first_image;
+    if (!first_image.test_and_set(std::memory_order_relaxed))
+        SDL_Log("Persona 2 HD textures: decoded %dx%d replacement", width, height);
+    return true;
+#elif !defined(_WIN32)
     (void)path;
     (void)out;
     return false;

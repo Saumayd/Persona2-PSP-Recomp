@@ -4,6 +4,10 @@
 
 #include "psprecomp/common.hpp"
 
+#if defined(P2_ANDROID_APP)
+#include <SDL3/SDL.h>
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -274,6 +278,9 @@ void register_io(HleRegistrar &hle, const std::filesystem::path &game_dir, const
             if (io().original_opening) {
                 io().opening_movie = opening;
                 io().opening_movie_size = size;
+#if defined(P2_ANDROID_APP)
+                SDL_Log("Persona 2: HD opening replacement found");
+#endif
             }
         }
     } else {
