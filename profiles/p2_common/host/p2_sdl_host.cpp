@@ -319,8 +319,9 @@ constexpr MobileOption mobile_video[] = {
 constexpr MobileOption mobile_audio[] = {
     {"Volume", 6}, {"Mute audio", 7},
 };
-constexpr const char *mobile_tabs[] = {"Video", "Audio", "Touch", "Controller"};
-constexpr int mobile_row_counts[] = {6, 2, 2, 3};
+constexpr const char *mobile_tabs[] = {"Video", "Audio", "Touch", "Controller", "Filters"};
+constexpr int mobile_tab_count = static_cast<int>(std::size(mobile_tabs));
+constexpr int mobile_row_counts[] = {6, 2, 2, 3, 2};
 constexpr const char *mobile_aspect_modes[] = {"Original PSP", "Integer scale", "Stretch to fill", "Crop to fill"};
 #endif
 
@@ -1326,6 +1327,21 @@ void SdlHost::pump_events(bool force) {
                 input_.set_bindings(settings_.controls);
                 save_config(true);
             }
+        } else if (menu_tab_ == 4 && row < mobile_row_counts[4]) {
+            if (row == 0 && active_backend_ >= 2) {
+                settings_.shader_preset = wrap_index(settings_.shader_preset, delta, 9);
+            } else if (row == 1) {
+                if (active_backend_ >= 2) {
+                    settings_.texture_filter = wrap_index(settings_.texture_filter, delta, 5);
+                } else {
+                    const int current = settings_.texture_filter >= 2 ?
+                        (settings_.texture_filter == 3 ? 3 : 2) : settings_.texture_filter;
+                    settings_.texture_filter = wrap_index(current, delta, 4);
+                }
+            } else {
+                return;
+            }
+            pending_gfx_apply_ = true;
         }
     };
 #endif
@@ -1387,8 +1403,8 @@ void SdlHost::pump_events(bool force) {
                 if (!down) continue;
                 const auto m = mobile_menu(ui_logical_w_, ui_logical_h_);
                 if (point_in_rect(x,y,m.x,m.y,m.w,36)) {
-                    const float tab_width = m.w / 4.0f;
-                    menu_tab_ = std::clamp(static_cast<int>((x-m.x)/tab_width),0,3);
+                    const float tab_width = m.w / mobile_tab_count;
+                    menu_tab_ = std::clamp(static_cast<int>((x-m.x)/tab_width),0,mobile_tab_count-1);
                     menu_cursor_ = 0;
                     capturing_action_ = -1;
                 } else if (point_in_rect(x,y,m.x,m.y+226,m.w,34)) {
@@ -1462,7 +1478,7 @@ void SdlHost::pump_events(bool force) {
                 switch (ev.key.key) {
                 case SDLK_ESCAPE: case SDLK_BACKSPACE: resume_mobile(); break;
                 case SDLK_TAB:
-                    menu_tab_ = wrap_index(menu_tab_, 1, 4);
+                    menu_tab_ = wrap_index(menu_tab_, 1, mobile_tab_count);
                     menu_cursor_ = 0;
                     break;
                 case SDLK_UP: case SDLK_DOWN:
@@ -1533,7 +1549,8 @@ void SdlHost::pump_events(bool force) {
         if (settings_open_ && ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
             const auto button = ev.gbutton.button;
             if (button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER || button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
-                menu_tab_ = wrap_index(menu_tab_, button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER ? -1 : 1, 4);
+                menu_tab_ = wrap_index(menu_tab_, button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER ? -1 : 1,
+                                       mobile_tab_count);
                 menu_cursor_ = 0;
             } else if (button == SDL_GAMEPAD_BUTTON_DPAD_UP || button == SDL_GAMEPAD_BUTTON_DPAD_DOWN) {
                 menu_cursor_ = wrap_index(menu_cursor_, button == SDL_GAMEPAD_BUTTON_DPAD_UP ? -1 : 1,
@@ -1831,16 +1848,12 @@ void SdlHost::render_overlay(int backend_kind) {
             draw_text(label_x+1,label_y+1,item.label,0,0,0,static_cast<std::uint8_t>(142*alpha));
             draw_text(label_x,label_y,item.label,255,255,255,static_cast<std::uint8_t>(225*alpha));
         }
-        if (settings_.show_fps_hud) {
-            char fps[64];
-            std::snprintf(fps,sizeof(fps),"%s | %.1f FPS",gpu_backend_tag(active_backend_),measured_fps_);
-            draw_text(16,7,fps,242,247,255,255);
-        }
     } else {
         const auto m = mobile_menu(ui_logical_w_,ui_logical_h_);
         fill_rect(m.x,m.y,m.w,266,10,18,32,238);
-        for (int i=0; i<4; ++i)
-            button(m.x+i*m.w/4,m.y,m.w/4,36,mobile_tabs[i],menu_tab_==i);
+        const float tab_width = m.w / mobile_tab_count;
+        for (int i=0; i<mobile_tab_count; ++i)
+            button(m.x+i*tab_width,m.y,tab_width,36,mobile_tabs[i],menu_tab_==i);
         const auto option = [&](std::size_t row, const char *label, const char *value) {
             const float y = m.y+44+static_cast<float>(row)*m.row_h;
             fill_rect(m.x+8,y,m.w-16,26,27,43,66,240);
@@ -1865,7 +1878,7 @@ void SdlHost::render_overlay(int backend_kind) {
             option(0,"On-screen controls",settings_.show_control_hints ? "On" : "Off");
             option(1,"Fade when idle",touch_auto_fade_ ? "After 3 seconds" : "Off");
             draw_text(m.x+16,m.y+115,"Touch to bring back the controls.",225,236,255,255);
-        } else {
+        } else if (menu_tab_ == 3) {
             const auto connected = input_.active_controller_summary();
             const auto action = static_cast<GameAction>(mobile_pad_action_);
             const auto binding = InputManager::pad_label(settings_.controls.pad_button[mobile_pad_action_],
@@ -1878,7 +1891,16 @@ void SdlHost::render_overlay(int backend_kind) {
             draw_text(m.x+16,m.y+137,status.c_str(),225,236,255,255);
             draw_text(m.x+16,m.y+160,"Pair in Android Bluetooth or connect USB.",225,236,255,255);
             draw_text(m.x+16,m.y+183,"Shoulders: tabs   D-pad: rows   B: resume",225,236,255,255);
+        } else {
+            const bool vulkan = active_backend_ >= 2;
+            const int filter = !vulkan && settings_.texture_filter == 4 ? 2 : settings_.texture_filter;
+            option(0,"Color filter",vulkan ? shader_label(settings_.shader_preset) : "Vulkan only");
+            option(1,"Texture filter",upscaler_label(filter));
+            draw_text(m.x+16,m.y+118,"Tap left or right to change a filter.",225,236,255,255);
         }
+        char fps[48];
+        std::snprintf(fps, sizeof(fps), "%s | %.1f FPS", gpu_backend_tag(active_backend_), measured_fps_);
+        draw_text(m.x+16,m.y+215,fps,218,229,241,255);
         button(m.x+8,m.y+226,m.w-16,34,"Resume",true);
     }
     if (backend_kind>=2) sdl_gpu_.flush_overlay();
@@ -2220,7 +2242,11 @@ void SdlHost::record_display_frame(bool submitted) {
     if (elapsed_s >= 0.5) {
         const auto display_frames = fps_frames_;
         const auto submitted_frames = fps_submitted_;
+#if defined(P2_ANDROID_APP)
+        measured_fps_ = static_cast<double>(submitted_frames) / elapsed_s;
+#else
         measured_fps_ = static_cast<double>(display_frames) / elapsed_s;
+#endif
         fps_frames_ = 0u;
         fps_submitted_ = 0u;
         fps_window_start_ = now;

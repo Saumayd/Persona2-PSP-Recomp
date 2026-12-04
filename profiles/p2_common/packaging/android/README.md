@@ -74,6 +74,11 @@ Integer scale, Stretch to fill, or Crop to fill. Vulkan and Software take
 effect when you relaunch the app. The game falls back to Software if Vulkan
 cannot initialize.
 
+Settings > Filters changes the color preset and texture filtering live.
+Choose Off to disable the color preset. Color presets and temporal
+filtering are available in Vulkan. The renderer and frame counter appear
+at the bottom of Settings, clear of the game HUD.
+
 Pair a gamepad in Android Bluetooth settings or connect it over USB. The
 Controller tab displays the detected device. Tap either side of the PSP
 button row to select an action, then choose Change binding and press the
