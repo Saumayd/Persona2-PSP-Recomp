@@ -128,6 +128,7 @@ void NidRegistry::load_csv(const std::filesystem::path &path) {
     std::size_t line_number = 0;
     while (std::getline(in, line)) {
         ++line_number;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty() || line[0] == '#') continue;
         std::stringstream ss(line);
         std::string library, nid_text, name;

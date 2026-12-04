@@ -56,6 +56,19 @@ def main():
         java = sorted((sdl / "android-project/app/src/main/java").rglob("*.java"))
         if not java:
             parser.error("SDL Android Java sources are missing")
+        activity = next((path for path in java if path.name == "SDLActivity.java"), None)
+        if activity is None:
+            parser.error("SDLActivity.java is missing from the SDL Android sources")
+        source = activity.read_text(encoding="utf-8")
+        original_thread = 'new Thread(new SDLMain(), "SDLThread")'
+        if source.count(original_thread) != 1:
+            parser.error("unsupported SDLActivity thread declaration")
+        # Generated Allegrex calls can nest across large AOT units.
+        tuned_activity = work / activity.name
+        tuned_activity.write_text(source.replace(
+            original_thread, 'new Thread(null, new SDLMain(), "SDLThread", 64L * 1024 * 1024)'),
+            encoding="utf-8")
+        java[java.index(activity)] = tuned_activity
         run("javac", "--release", "11", "-classpath", android_jar, "-d", classes, *java)
         class_jar = work / "classes.jar"
         with ZipFile(class_jar, "w") as archive:

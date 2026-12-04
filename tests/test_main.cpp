@@ -2044,6 +2044,15 @@ int main() {
         require(nids.resolve("SysMemUserForUser", 0x7591C7DBu) == "sceKernelSetCompiledSdkVersion",
             "PSP boot NID registry failed");
 
+        const auto nid_csv = std::filesystem::temp_directory_path() / "psprecomp_crlf_nids_test.csv";
+        {
+            std::ofstream out(nid_csv, std::ios::binary);
+            out << "# library,nid,name\r\nTestLibrary,0x12345678,TestFunction\r\n";
+        }
+        nids.load_csv(nid_csv);
+        std::filesystem::remove(nid_csv);
+        require(nids.resolve("TestLibrary", 0x12345678u) == "TestFunction", "CRLF NID CSV parsing failed");
+
         psprecomp::Runtime runtime;
         runtime.set_game_root(std::filesystem::current_path());
         const auto translated = runtime.translate_path("disc0:/PSP_GAME/USRDIR/data.bin");
