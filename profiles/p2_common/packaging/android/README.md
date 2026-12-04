@@ -112,5 +112,5 @@ quest directory into `files/game/ms0/PSP/GAME`. Keep existing
 
 Tatsuya's Scenario is part of the PSP edition of Eternal Punishment.
 Use your Japanese PSP dump or the English-patched PSP dump and its
-matching generated guest code. In the English patch, the full scenario
-unlocks through Nanjo's route.
+matching generated guest code. Clear GOLD and enter the Velvet Room to
+start the first episode. Choose Nanjo's route to unlock episodes 2 and 3.
