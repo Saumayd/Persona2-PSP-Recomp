@@ -47,6 +47,25 @@ debug APK's internal `files/game` directory using `adb shell run-as`.
 This same folder holds the writable `ms0` tree. Keep the developer signing
 key local if you want subsequent debug APKs to update that installation.
 
-This is a development target. In-app import, touch controls, Android
-ATRAC decoding through FFmpeg, and gameplay validation on a real device
-are pending. Use a controller for the initial device test.
+## Audio and cinematics
+
+Run the media build from MSYS2 Bash on Windows using an LF source archive
+of [FFmpeg 7.1.5](https://github.com/FFmpeg/FFmpeg/tree/n7.1.5).
+
+```bash
+bash profiles/p2_common/packaging/android/build_media.sh \
+    "$ffmpegSource" "$ndkLlvmBin" out/android-media/build out/android-media/sdk
+```
+
+Set `$ndkLlvmBin` to the NDK's host-specific LLVM `bin` directory. Add
+`-DP2_ANDROID_FFMPEG_ROOT=<absolute SDK prefix>` when configuring CMake.
+When packaging, pass `--ffmpeg-prefix` with that same prefix and
+`--ffmpeg-source` with the FFmpeg source directory so the APK includes the
+decoders and license notice.
+
+## Playing on Android
+
+Use the on-screen D-pad and PSP buttons or a connected controller. Open
+Settings to change video and audio options or hide the touch controls. Select
+Vulkan or Software under Video, then close and relaunch the app to apply
+the renderer change. If Vulkan cannot initialize, the game uses Software.

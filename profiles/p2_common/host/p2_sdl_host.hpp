@@ -16,6 +16,9 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#if defined(P2_ANDROID_APP)
+#include <unordered_map>
+#endif
 
 struct SDL_AudioStream;
 struct SDL_Renderer;
@@ -137,6 +140,10 @@ private:
     bool log_display_{false};
     bool skip_auto_save_{false};
     bool script_only_input_{false};
+#if defined(P2_ANDROID_APP)
+    std::unordered_map<std::int64_t, std::uint32_t> touch_fingers_;
+    std::uint32_t touch_pressed_{};
+#endif
     bool settings_open_{false};
     bool eat_game_input_{false};
     bool pending_gfx_apply_{false};

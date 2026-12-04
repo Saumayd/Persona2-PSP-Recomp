@@ -114,7 +114,8 @@ constexpr float kPanelH = 266.0f;
     switch (backend) {
     case 3: return "D3D12";
     case 2: return "Vulkan";
-    default: return "D3D11";
+    case 1: return "D3D11";
+    default: return "Software";
     }
 }
 
@@ -266,6 +267,54 @@ struct MenuLayout {
 [[nodiscard]] bool point_in_rect(float px, float py, float x, float y, float w, float h) noexcept {
     return px >= x && px <= (x + w) && py >= y && py <= (y + h);
 }
+
+#if defined(P2_ANDROID_APP)
+struct TouchButton {
+    float x, y, w, h;
+    std::uint32_t mask;
+    const char *label;
+};
+
+auto mobile_buttons(float w, float h) {
+    constexpr float b = 41.0f;
+    const float bottom = h - 12.0f;
+    return std::array<TouchButton, 13>{{
+        {16+b,bottom-3*b,b,b,psp_button::kUp,"UP"},
+        {16,bottom-2*b,b,b,psp_button::kLeft,"LT"},
+        {16+2*b,bottom-2*b,b,b,psp_button::kRight,"RT"},
+        {16+b,bottom-b,b,b,psp_button::kDown,"DN"},
+        {w-16-2*b,bottom-3*b,b,b,psp_button::kTriangle,"TRI"},
+        {w-16-3*b,bottom-2*b,b,b,psp_button::kSquare,"SQ"},
+        {w-16-b,bottom-2*b,b,b,psp_button::kCircle,"B"},
+        {w-16-2*b,bottom-b,b,b,psp_button::kCross,"A"},
+        {16,24,55,28,psp_button::kLTrigger,"L"},
+        {w-71,24,55,28,psp_button::kRTrigger,"R"},
+        {w/2-72,bottom-29,68,29,psp_button::kSelect,"Select"},
+        {w/2+4,bottom-29,68,29,psp_button::kStart,"Start"},
+        {w/2-52,24,104,30,0u,"Settings"},
+    }};
+}
+
+struct MobileMenu {
+    float x, y, w;
+    static constexpr float row_h = 34.0f;
+};
+
+MobileMenu mobile_menu(float w, float h) {
+    const float width = std::min(440.0f, w - 20.0f);
+    return {(w-width)*0.5f, (h-266.0f)*0.5f, width};
+}
+
+struct MobileOption { const char *label; int index; };
+constexpr MobileOption mobile_video[] = {
+    {"Renderer", 0}, {"Internal resolution", 1}, {"HD textures", 2},
+    {"Frame generation", 9}, {"Display frame rate", 10},
+};
+constexpr MobileOption mobile_audio[] = {
+    {"Volume", 6}, {"Mute audio", 7},
+};
+constexpr const char *mobile_tabs[] = {"Video", "Audio", "Touch"};
+#endif
 
 std::string trim_copy(const std::string &s) {
     std::size_t b = 0u;
@@ -541,7 +590,7 @@ void SdlHost::apply_window_icon() const {
 }
 
 void SdlHost::recreate_window_for_backend() {
-#if defined(P2_HAS_SDL3)
+#if defined(P2_HAS_SDL3) && !defined(P2_ANDROID_APP)
     if (window_ == nullptr || headless_) return;
     int wx = SDL_WINDOWPOS_CENTERED;
     int wy = SDL_WINDOWPOS_CENTERED;
@@ -568,6 +617,10 @@ void SdlHost::ensure_active_gpu_backend() {
 #if defined(P2_HAS_SDL3)
     if (window_ == nullptr || headless_) return;
     int target_backend = settings_.gpu_backend;
+#if defined(P2_ANDROID_APP)
+    // Android SDL uses one native surface. Apply renderer changes on relaunch.
+    target_backend = backend_initialized_ ? active_backend_ : (target_backend == 0 ? 0 : 2);
+#endif
     if (std::getenv("P2_SW_GPU") != nullptr) target_backend = 0;
 
     gpu::HwGpuSettings hw_cfg{};
@@ -611,8 +664,12 @@ void SdlHost::ensure_active_gpu_backend() {
                 active_backend_ = target_backend;
             } else {
                 recreate_window_for_backend();
+#if defined(P2_ANDROID_APP)
+                target_backend = 0;
+#else
                 target_backend = 1;
-                settings_.gpu_backend = 1;
+#endif
+                settings_.gpu_backend = target_backend;
             }
         }
     }
@@ -673,6 +730,10 @@ void SdlHost::apply_window_and_graphics(bool resize_window) {
     (void)resize_window;
 #else
     if (window_ != nullptr) {
+#if defined(P2_ANDROID_APP)
+        (void)resize_window;
+        fullscreen_ = true;
+#else
         fullscreen_ = settings_.fullscreen;
         SDL_SetWindowFullscreen(window_, settings_.fullscreen);
         if (resize_window && !settings_.fullscreen) {
@@ -680,6 +741,7 @@ void SdlHost::apply_window_and_graphics(bool resize_window) {
             SDL_SetWindowSize(window_, preset.w, preset.h);
             SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
         }
+#endif
     }
     input_.set_bindings(settings_.controls);
     ensure_active_gpu_backend();
@@ -810,6 +872,10 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
         return true;
     }
 
+#if defined(P2_ANDROID_APP)
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+#endif
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5, "1");
@@ -858,7 +924,11 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
     }
 
     const auto &preset = kResolutions[static_cast<std::size_t>(settings_.resolution_index)];
+#if defined(P2_ANDROID_APP)
+    const auto flags = SDL_WINDOW_FULLSCREEN;
+#else
     const auto flags = SDL_WINDOW_RESIZABLE | (script_only_input_ ? SDL_WINDOW_NOT_FOCUSABLE : 0u);
+#endif
     window_ = SDL_CreateWindow((base_title_ + " [30 Hz]").c_str(), preset.w, preset.h, flags);
     if (window_ == nullptr) {
         std::cerr << "[sdl] SDL_CreateWindow failed (" << SDL_GetError() << "); running headless\n";
@@ -956,7 +1026,11 @@ void SdlHost::adjust_menu_item(int index, int delta) {
     bool resize_win = false;
     if (menu_tab_ == 0) {
         switch (index) {
+#if defined(P2_ANDROID_APP)
+        case 0: settings_.gpu_backend = settings_.gpu_backend == 0 ? 2 : 0; break;
+#else
         case 0: settings_.gpu_backend = wrap_index(settings_.gpu_backend, delta, kGpuBackendCount); break;
+#endif
         case 1: settings_.internal_scale = std::clamp(wrap_index(settings_.internal_scale - 1, delta, 4) + 1, 1, 4); break;
         case 2: settings_.hd_textures = !settings_.hd_textures; break;
         case 3: {
@@ -1247,6 +1321,66 @@ void SdlHost::pump_events(bool force) {
             }
         }
 
+#if defined(P2_ANDROID_APP)
+        if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST || ev.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+            touch_fingers_.clear();
+            touch_pressed_ = 0;
+        }
+        if (ev.type == SDL_EVENT_FINGER_DOWN || ev.type == SDL_EVENT_FINGER_MOTION ||
+            ev.type == SDL_EVENT_FINGER_UP || ev.type == SDL_EVENT_FINGER_CANCELED) {
+            const auto finger = ev.tfinger.fingerID;
+            if (ev.type == SDL_EVENT_FINGER_UP || ev.type == SDL_EVENT_FINGER_CANCELED) {
+                touch_fingers_.erase(finger);
+                continue;
+            }
+            const float x = ev.tfinger.x * ui_logical_w_;
+            const float y = ev.tfinger.y * ui_logical_h_;
+            const bool down = ev.type == SDL_EVENT_FINGER_DOWN;
+            if (settings_open_) {
+                if (!down) continue;
+                const auto m = mobile_menu(ui_logical_w_, ui_logical_h_);
+                if (point_in_rect(x,y,m.x,m.y,m.w,36)) {
+                    const float third = m.w / 3.0f;
+                    menu_tab_ = std::clamp(static_cast<int>((x-m.x)/third),0,2);
+                } else if (point_in_rect(x,y,m.x,m.y+226,m.w,34)) {
+                    settings_open_ = false;
+                    eat_game_input_ = true;
+                    save_config(true);
+                } else if (x >= m.x && x <= m.x+m.w && y >= m.y+44) {
+                    const auto row = static_cast<std::size_t>((y-m.y-44)/m.row_h);
+                    const int delta = x < m.x + m.w*0.42f ? -1 : 1;
+                    if (menu_tab_ == 0 && row < std::size(mobile_video))
+                        adjust_menu_item(mobile_video[row].index, delta);
+                    else if (menu_tab_ == 1 && row < std::size(mobile_audio))
+                        adjust_menu_item(mobile_audio[row].index, delta);
+                    else if (menu_tab_ == 2 && row == 0) {
+                        settings_.show_control_hints = !settings_.show_control_hints;
+                        save_config(true);
+                    }
+                }
+            } else {
+                std::uint32_t mask = 0u;
+                for (const auto &button : mobile_buttons(ui_logical_w_, ui_logical_h_)) {
+                    if (!point_in_rect(x,y,button.x,button.y,button.w,button.h)) continue;
+                    if (button.mask == 0u && down) {
+                        settings_open_ = true;
+                        menu_tab_ = 0;
+                        touch_fingers_.clear();
+                        touch_pressed_ = 0;
+                    } else if (settings_.show_control_hints) {
+                        mask = button.mask;
+                    }
+                    break;
+                }
+                if (!settings_open_) {
+                    touch_fingers_[finger] = mask;
+                    if (down) touch_pressed_ |= mask;
+                }
+            }
+            continue;
+        }
+#endif
+
         if (ev.type == SDL_EVENT_MOUSE_MOTION) {
             last_ui_activity_ = now;
             handle_overlay_mouse_move(ev.motion.x, ev.motion.y);
@@ -1405,6 +1539,12 @@ void SdlHost::pump_events(bool force) {
     }
 
     last_pad_ = input_.poll(window_);
+#if defined(P2_ANDROID_APP)
+    last_pad_.buttons |= touch_pressed_;
+    touch_pressed_ = 0;
+    for (const auto &[finger, mask] : touch_fingers_) last_pad_.buttons |= mask;
+#endif
+
     if (script_only_input_) {
         const bool quit = last_pad_.quit_requested;
         last_pad_ = PadSnapshot{};
@@ -1561,6 +1701,59 @@ void SdlHost::render_overlay(int backend_kind) {
         SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
         SDL_SetRenderScale(renderer_, ui_scale_, ui_scale_);
     }
+
+#if defined(P2_ANDROID_APP)
+    const auto button = [&](float x, float y, float w, float h, const char *caption, bool active) {
+        fill_rect(x,y,w,h,active ? 52 : 14,active ? 89 : 27,active ? 145 : 45,210);
+        stroke_rect(x,y,w,h,115,160,222,240);
+        draw_text(x + (w-static_cast<float>(std::strlen(caption))*8.0f)/2.0f,y+h/2.0f-4.0f,
+                  caption,242,247,255,255);
+    };
+    if (!settings_open_) {
+        for (const auto &item : mobile_buttons(ui_logical_w_, ui_logical_h_)) {
+            if (item.mask == 0u || settings_.show_control_hints)
+                button(item.x,item.y,item.w,item.h,item.label,(last_pad_.buttons&item.mask)!=0u);
+        }
+        if (settings_.show_fps_hud) {
+            char fps[64];
+            std::snprintf(fps,sizeof(fps),"%s | %.1f FPS",gpu_backend_tag(active_backend_),measured_fps_);
+            draw_text(16,7,fps,242,247,255,255);
+        }
+    } else {
+        const auto m = mobile_menu(ui_logical_w_,ui_logical_h_);
+        fill_rect(m.x,m.y,m.w,266,10,18,32,238);
+        for (int i=0; i<3; ++i)
+            button(m.x+i*m.w/3,m.y,m.w/3,36,mobile_tabs[i],menu_tab_==i);
+        const auto option = [&](std::size_t row, const char *label, const char *value) {
+            const float y = m.y+44+static_cast<float>(row)*m.row_h;
+            fill_rect(m.x+8,y,m.w-16,30,27,43,66,240);
+            draw_text(m.x+16,y+11,label,228,239,250,255);
+            draw_text(m.x+m.w/2,y+11,value,255,223,150,255);
+        };
+        if (menu_tab_==0) {
+            const char *renderer = gpu_backend_label(active_backend_);
+            if (active_backend_ != settings_.gpu_backend)
+                renderer = settings_.gpu_backend == 2 ? "Vulkan after restart" : "Software after restart";
+            const char *values[] = {renderer,internal_res_label(settings_.internal_scale),
+                settings_.hd_textures ? "On" : "Off",frame_gen_label(settings_.frame_gen),
+                framerate_label(settings_.framerate_mode)};
+            for (std::size_t i=0;i<std::size(mobile_video);++i) option(i,mobile_video[i].label,values[i]);
+        } else if (menu_tab_==1) {
+            char volume[20];
+            std::snprintf(volume,sizeof(volume),"< %d%% >",settings_.master_volume);
+            const char *values[] = {volume,settings_.muted ? "On" : "Off"};
+            for (std::size_t i=0;i<std::size(mobile_audio);++i) option(i,mobile_audio[i].label,values[i]);
+        } else {
+            option(0,"On-screen controls",settings_.show_control_hints ? "On" : "Off");
+            draw_text(m.x+16,m.y+98,"D-pad: Move   A: Confirm   B: Back",225,236,255,255);
+            draw_text(m.x+16,m.y+121,"Hold a direction and tap a button.",225,236,255,255);
+        }
+        button(m.x+8,m.y+226,m.w-16,34,"Resume",true);
+    }
+    if (backend_kind>=2) sdl_gpu_.flush_overlay();
+    else SDL_SetRenderScale(renderer_,1.0f,1.0f);
+    return;
+#endif
 
     const MenuLayout m = compute_layout(ui_logical_w_, ui_logical_h_);
     const auto now = std::chrono::steady_clock::now();

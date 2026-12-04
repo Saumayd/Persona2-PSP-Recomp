@@ -16,6 +16,9 @@
 #include <span>
 #include <string>
 #include <vector>
+#if defined(P2_ANDROID_APP)
+#include <SDL3/SDL_log.h>
+#endif
 
 #if defined(P2_HAS_FFMPEG)
 extern "C" {
@@ -750,7 +753,15 @@ bool decode_atrac_packet(AtracSlot &slot, std::span<const std::uint8_t> packet, 
     std::memcpy(slot.pkt->data, packet.data(), packet.size());
     if (avcodec_send_packet(slot.codec_ctx, slot.pkt) < 0) return false;
     if (avcodec_receive_frame(slot.codec_ctx, slot.frame) < 0) return false;
-    return copy_avframe_to_stereo_i16(slot.frame, out_stereo, expected_samples);
+    const bool decoded = copy_avframe_to_stereo_i16(slot.frame, out_stereo, expected_samples);
+#if defined(P2_ANDROID_APP)
+    static bool logged = false;
+    if (decoded && !logged) {
+        SDL_Log("Persona 2 ATRAC: decoded %d samples", slot.frame->nb_samples);
+        logged = true;
+    }
+#endif
+    return decoded;
 }
 
 bool decode_mpeg_video_frame(MpegState &state, std::span<const std::uint8_t> annexb, MpegYuvFrame &out) {
@@ -804,7 +815,16 @@ bool decode_mpeg_video_frame(MpegState &state, std::span<const std::uint8_t> ann
         }
         got = true;
     }
-    if (got) state.last_decoded_frame = out;
+    if (got) {
+        state.last_decoded_frame = out;
+#if defined(P2_ANDROID_APP)
+        static bool logged = false;
+        if (!logged) {
+            SDL_Log("Persona 2 cinematic: H.264 frame decoded (%dx%d)", out.width, out.height);
+            logged = true;
+        }
+#endif
+    }
     return got;
 }
 
@@ -845,7 +865,15 @@ bool decode_mpeg_atrac_frame(MpegState &state, const MpegAccessUnit &au, std::in
     std::memcpy(state.atrac_pkt->data, au.payload.data(), au.payload.size());
     if (avcodec_send_packet(state.atrac_ctx, state.atrac_pkt) < 0) return false;
     if (avcodec_receive_frame(state.atrac_ctx, state.atrac_frame) < 0) return false;
-    return copy_avframe_to_stereo_i16(state.atrac_frame, out_stereo, kMpegAtracSamples);
+    const bool decoded = copy_avframe_to_stereo_i16(state.atrac_frame, out_stereo, kMpegAtracSamples);
+#if defined(P2_ANDROID_APP)
+    static bool logged = false;
+    if (decoded && !logged) {
+        SDL_Log("Persona 2 cinematic: ATRAC audio decoded");
+        logged = true;
+    }
+#endif
+    return decoded;
 }
 #endif
 

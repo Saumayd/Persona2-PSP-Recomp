@@ -18,7 +18,11 @@ def main():
     parser.add_argument("profile", choices=("p2is", "p2ep"))
     for option in ("native", "sdl_source", "sdl_library", "android_jar", "build_tools", "output"):
         parser.add_argument("--" + option.replace("_", "-"), type=Path, required=True)
+    parser.add_argument("--ffmpeg-prefix", type=Path)
+    parser.add_argument("--ffmpeg-source", type=Path)
     args = parser.parse_args()
+    if bool(args.ffmpeg_prefix) != bool(args.ffmpeg_source):
+        parser.error("provide both the Android FFmpeg prefix and its source directory")
     tools = args.build_tools.resolve(strict=True)
     output = args.output.resolve()
     if output.suffix.lower() != ".apk":
@@ -86,6 +90,15 @@ def main():
             archive.write(sdl / "LICENSE.txt", "assets/licenses/SDL3.txt")
             archive.write(project / "profiles/mhp3rd/third_party/tiny_aes/UNLICENSE",
                           "assets/licenses/tiny-AES-c.txt")
+            if args.ffmpeg_prefix:
+                for name in ("libavcodec.so", "libavutil.so"):
+                    archive.write(args.ffmpeg_prefix / "lib" / name, "lib/arm64-v8a/" + name)
+                archive.write(args.ffmpeg_source / "COPYING.LGPLv2.1",
+                              "assets/licenses/FFmpeg-LGPL.txt")
+                archive.writestr("assets/licenses/FFmpeg-SOURCE.txt",
+                                 "FFmpeg is dynamically linked under LGPL 2.1 or later.\n"
+                                 "Source: https://github.com/FFmpeg/FFmpeg/tree/n7.1.5\n"
+                                 "Android build recipe: profiles/p2_common/packaging/android/build_media.sh\n")
         aligned = work / "aligned.apk"
         run(tools / "zipalign.exe", "-P", "16", "4", raw, aligned)
         key = output.parent / "persona2-dev.keystore"
