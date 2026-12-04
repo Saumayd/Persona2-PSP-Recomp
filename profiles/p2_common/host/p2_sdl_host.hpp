@@ -143,6 +143,9 @@ private:
 #if defined(P2_ANDROID_APP)
     std::unordered_map<std::int64_t, std::uint32_t> touch_fingers_;
     std::uint32_t touch_pressed_{};
+    bool touch_auto_fade_{true};
+    int mobile_pad_action_{};
+    std::chrono::steady_clock::time_point last_touch_activity_{std::chrono::steady_clock::now()};
 #endif
     bool settings_open_{false};
     bool eat_game_input_{false};

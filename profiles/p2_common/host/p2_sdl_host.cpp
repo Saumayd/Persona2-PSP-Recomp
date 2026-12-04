@@ -276,28 +276,34 @@ struct TouchButton {
 };
 
 auto mobile_buttons(float w, float h) {
-    constexpr float b = 41.0f;
-    const float bottom = h - 12.0f;
+    constexpr float step = 32.0f;
+    constexpr float pad = 36.0f;
+    constexpr float face = 35.0f;
+    constexpr float edge = 16.0f;
+    const float bottom = h - 17.0f;
+    const float left = edge + step;
+    const float right = w - edge - step - face;
+    const float middle = bottom - pad - step;
     return std::array<TouchButton, 13>{{
-        {16+b,bottom-3*b,b,b,psp_button::kUp,"UP"},
-        {16,bottom-2*b,b,b,psp_button::kLeft,"LT"},
-        {16+2*b,bottom-2*b,b,b,psp_button::kRight,"RT"},
-        {16+b,bottom-b,b,b,psp_button::kDown,"DN"},
-        {w-16-2*b,bottom-3*b,b,b,psp_button::kTriangle,"TRI"},
-        {w-16-3*b,bottom-2*b,b,b,psp_button::kSquare,"SQ"},
-        {w-16-b,bottom-2*b,b,b,psp_button::kCircle,"B"},
-        {w-16-2*b,bottom-b,b,b,psp_button::kCross,"A"},
-        {16,24,55,28,psp_button::kLTrigger,"L"},
-        {w-71,24,55,28,psp_button::kRTrigger,"R"},
-        {w/2-72,bottom-29,68,29,psp_button::kSelect,"Select"},
-        {w/2+4,bottom-29,68,29,psp_button::kStart,"Start"},
-        {w/2-52,24,104,30,0u,"Settings"},
+        {left,middle-step,pad,pad,psp_button::kUp,"^"},
+        {left-step,middle,pad,pad,psp_button::kLeft,"<"},
+        {left+step,middle,pad,pad,psp_button::kRight,">"},
+        {left,middle+step,pad,pad,psp_button::kDown,"v"},
+        {right,middle-step,face,face,psp_button::kTriangle,"TRI"},
+        {right-step,middle,face,face,psp_button::kSquare,"SQ"},
+        {right+step,middle,face,face,psp_button::kCircle,"B"},
+        {right,middle+step,face,face,psp_button::kCross,"A"},
+        {edge,middle-73,66,23,psp_button::kLTrigger,"L"},
+        {w-edge-66,middle-73,66,23,psp_button::kRTrigger,"R"},
+        {w/2-68,bottom-20,64,20,psp_button::kSelect,"Select"},
+        {w/2+4,bottom-20,64,20,psp_button::kStart,"Start"},
+        {w/2-42,12,84,24,0u,"Settings"},
     }};
 }
 
 struct MobileMenu {
     float x, y, w;
-    static constexpr float row_h = 34.0f;
+    static constexpr float row_h = 29.0f;
 };
 
 MobileMenu mobile_menu(float w, float h) {
@@ -308,12 +314,14 @@ MobileMenu mobile_menu(float w, float h) {
 struct MobileOption { const char *label; int index; };
 constexpr MobileOption mobile_video[] = {
     {"Renderer", 0}, {"Internal resolution", 1}, {"HD textures", 2},
-    {"Frame generation", 9}, {"Display frame rate", 10},
+    {"Frame generation", 9}, {"Display frame rate", 10}, {"Aspect ratio", 7},
 };
 constexpr MobileOption mobile_audio[] = {
     {"Volume", 6}, {"Mute audio", 7},
 };
-constexpr const char *mobile_tabs[] = {"Video", "Audio", "Touch"};
+constexpr const char *mobile_tabs[] = {"Video", "Audio", "Touch", "Controller"};
+constexpr int mobile_row_counts[] = {6, 2, 2, 3};
+constexpr const char *mobile_aspect_modes[] = {"Original PSP", "Integer scale", "Stretch to fill", "Crop to fill"};
 #endif
 
 std::string trim_copy(const std::string &s) {
@@ -434,6 +442,9 @@ void SdlHost::load_config() {
         if (key == "resolution_index") settings_.resolution_index = std::clamp(val, 0, static_cast<int>(kResolutions.size()) - 1);
         else if (key == "fullscreen") settings_.fullscreen = (val != 0);
         else if (key == "scaling_mode") settings_.scaling_mode = std::clamp(val, 0, 3);
+#if defined(P2_ANDROID_APP)
+        else if (key == "touch_auto_fade") touch_auto_fade_ = val != 0;
+#endif
         else if (key == "texture_filter") settings_.texture_filter = std::clamp(val, 0, 4);
         else if (key == "frame_gen") settings_.frame_gen = std::clamp(val, 0, 2);
         else if (key == "framerate_mode") settings_.framerate_mode = std::clamp(val, 0, 3);
@@ -476,6 +487,9 @@ void SdlHost::save_config(bool force_user_save) const {
         out << "resolution_index=" << settings_.resolution_index << "\n"
             << "fullscreen=" << (settings_.fullscreen ? 1 : 0) << "\n"
             << "scaling_mode=" << settings_.scaling_mode << "\n"
+#if defined(P2_ANDROID_APP)
+            << "touch_auto_fade=" << touch_auto_fade_ << "\n"
+#endif
             << "texture_filter=" << settings_.texture_filter << "\n"
             << "frame_gen=" << settings_.frame_gen << "\n"
             << "framerate_mode=" << settings_.framerate_mode << "\n"
@@ -1284,6 +1298,38 @@ void SdlHost::pump_events(bool force) {
         }
     };
 
+#if defined(P2_ANDROID_APP)
+    const auto resume_mobile = [&]() {
+        settings_open_ = false;
+        capturing_action_ = -1;
+        eat_game_input_ = true;
+        last_touch_activity_ = now;
+        save_config(true);
+    };
+    const auto mobile_option = [&](int row, int delta, bool activate) {
+        if (menu_tab_ == 0 && row < mobile_row_counts[0]) {
+            adjust_menu_item(mobile_video[row].index, delta);
+        } else if (menu_tab_ == 1 && row < mobile_row_counts[1]) {
+            adjust_menu_item(mobile_audio[row].index, delta);
+        } else if (menu_tab_ == 2 && row < mobile_row_counts[2]) {
+            if (row == 0) settings_.show_control_hints = !settings_.show_control_hints;
+            else touch_auto_fade_ = !touch_auto_fade_;
+            save_config(true);
+        } else if (menu_tab_ == 3) {
+            if (row == 0) {
+                mobile_pad_action_ = wrap_index(mobile_pad_action_, delta, kGameActionCount);
+            } else if (row == 1 && activate) {
+                capturing_pad_ = true;
+                capturing_action_ = mobile_pad_action_;
+            } else if (row == 2 && activate) {
+                settings_.controls.pad_button = ControlBindings::defaults().pad_button;
+                input_.set_bindings(settings_.controls);
+                save_config(true);
+            }
+        }
+    };
+#endif
+
     for (;;) {
         SDL_Event ev{};
         if (next_auto_host_key_ < auto_host_keys_.size() &&
@@ -1328,6 +1374,7 @@ void SdlHost::pump_events(bool force) {
         }
         if (ev.type == SDL_EVENT_FINGER_DOWN || ev.type == SDL_EVENT_FINGER_MOTION ||
             ev.type == SDL_EVENT_FINGER_UP || ev.type == SDL_EVENT_FINGER_CANCELED) {
+            last_touch_activity_ = now;
             const auto finger = ev.tfinger.fingerID;
             if (ev.type == SDL_EVENT_FINGER_UP || ev.type == SDL_EVENT_FINGER_CANCELED) {
                 touch_fingers_.erase(finger);
@@ -1340,23 +1387,18 @@ void SdlHost::pump_events(bool force) {
                 if (!down) continue;
                 const auto m = mobile_menu(ui_logical_w_, ui_logical_h_);
                 if (point_in_rect(x,y,m.x,m.y,m.w,36)) {
-                    const float third = m.w / 3.0f;
-                    menu_tab_ = std::clamp(static_cast<int>((x-m.x)/third),0,2);
+                    const float tab_width = m.w / 4.0f;
+                    menu_tab_ = std::clamp(static_cast<int>((x-m.x)/tab_width),0,3);
+                    menu_cursor_ = 0;
+                    capturing_action_ = -1;
                 } else if (point_in_rect(x,y,m.x,m.y+226,m.w,34)) {
-                    settings_open_ = false;
-                    eat_game_input_ = true;
-                    save_config(true);
-                } else if (x >= m.x && x <= m.x+m.w && y >= m.y+44) {
-                    const auto row = static_cast<std::size_t>((y-m.y-44)/m.row_h);
+                    resume_mobile();
+                } else if (x >= m.x && x <= m.x+m.w && y >= m.y+44 && y < m.y+218) {
+                    const int row = static_cast<int>((y-m.y-44)/m.row_h);
                     const int delta = x < m.x + m.w*0.42f ? -1 : 1;
-                    if (menu_tab_ == 0 && row < std::size(mobile_video))
-                        adjust_menu_item(mobile_video[row].index, delta);
-                    else if (menu_tab_ == 1 && row < std::size(mobile_audio))
-                        adjust_menu_item(mobile_audio[row].index, delta);
-                    else if (menu_tab_ == 2 && row == 0) {
-                        settings_.show_control_hints = !settings_.show_control_hints;
-                        save_config(true);
-                    }
+                    menu_cursor_ = row;
+                    if (capturing_action_ >= 0) capturing_action_ = -1;
+                    else mobile_option(row, delta, true);
                 }
             } else {
                 std::uint32_t mask = 0u;
@@ -1365,6 +1407,7 @@ void SdlHost::pump_events(bool force) {
                     if (button.mask == 0u && down) {
                         settings_open_ = true;
                         menu_tab_ = 0;
+                        menu_cursor_ = 0;
                         touch_fingers_.clear();
                         touch_pressed_ = 0;
                     } else if (settings_.show_control_hints) {
@@ -1406,9 +1449,35 @@ void SdlHost::pump_events(bool force) {
                 if (!settings_open_) save_config(true);
                 eat_game_input_ = true;
                 last_ui_activity_ = now;
+#if defined(P2_ANDROID_APP)
+                menu_cursor_ = 0;
+                last_touch_activity_ = now;
+#else
                 menu_cursor_ = std::min(menu_cursor_, current_tab_item_count() - 1);
+#endif
                 continue;
             }
+#if defined(P2_ANDROID_APP)
+            if (settings_open_) {
+                switch (ev.key.key) {
+                case SDLK_ESCAPE: case SDLK_BACKSPACE: resume_mobile(); break;
+                case SDLK_TAB:
+                    menu_tab_ = wrap_index(menu_tab_, 1, 4);
+                    menu_cursor_ = 0;
+                    break;
+                case SDLK_UP: case SDLK_DOWN:
+                    menu_cursor_ = wrap_index(menu_cursor_, ev.key.key == SDLK_UP ? -1 : 1,
+                                              mobile_row_counts[menu_tab_]);
+                    break;
+                case SDLK_LEFT: mobile_option(menu_cursor_, -1, false); break;
+                case SDLK_RIGHT: mobile_option(menu_cursor_, 1, false); break;
+                case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE:
+                    mobile_option(menu_cursor_, 1, true);
+                    break;
+                }
+                continue;
+            }
+#else
             if (settings_open_) {
                 const int count = current_tab_item_count();
                 switch (ev.key.key) {
@@ -1458,7 +1527,28 @@ void SdlHost::pump_events(bool force) {
                 }
                 continue;
             }
+#endif
         }
+#if defined(P2_ANDROID_APP)
+        if (settings_open_ && ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+            const auto button = ev.gbutton.button;
+            if (button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER || button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
+                menu_tab_ = wrap_index(menu_tab_, button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER ? -1 : 1, 4);
+                menu_cursor_ = 0;
+            } else if (button == SDL_GAMEPAD_BUTTON_DPAD_UP || button == SDL_GAMEPAD_BUTTON_DPAD_DOWN) {
+                menu_cursor_ = wrap_index(menu_cursor_, button == SDL_GAMEPAD_BUTTON_DPAD_UP ? -1 : 1,
+                                          mobile_row_counts[menu_tab_]);
+            } else if (button == SDL_GAMEPAD_BUTTON_DPAD_LEFT || button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
+                mobile_option(menu_cursor_, button == SDL_GAMEPAD_BUTTON_DPAD_LEFT ? -1 : 1, false);
+            } else if (button == SDL_GAMEPAD_BUTTON_SOUTH) {
+                mobile_option(menu_cursor_, 1, true);
+            } else if (button == SDL_GAMEPAD_BUTTON_EAST || button == SDL_GAMEPAD_BUTTON_BACK ||
+                       button == SDL_GAMEPAD_BUTTON_GUIDE) {
+                resume_mobile();
+            }
+            continue;
+        }
+#endif
         if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
             if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
                 capturing_action_ = -1;
@@ -1511,12 +1601,16 @@ void SdlHost::pump_events(bool force) {
             }
         }
         if (ev.type == SDL_EVENT_JOYSTICK_HAT_MOTION && settings_open_) {
+#if defined(P2_ANDROID_APP)
+            continue;
+#else
             const int count = current_tab_item_count();
             if ((ev.jhat.value & SDL_HAT_UP) != 0u) { menu_cursor_ = wrap_index(menu_cursor_, -1, count); sync_controls_scroll(); }
             else if ((ev.jhat.value & SDL_HAT_DOWN) != 0u) { menu_cursor_ = wrap_index(menu_cursor_, 1, count); sync_controls_scroll(); }
             else if ((ev.jhat.value & SDL_HAT_LEFT) != 0u) adjust_menu_item(menu_cursor_, -1);
             else if ((ev.jhat.value & SDL_HAT_RIGHT) != 0u) adjust_menu_item(menu_cursor_, 1);
             continue;
+#endif
         }
         if (ev.type == SDL_EVENT_WINDOW_RESIZED) {
             if (active_backend_ == 1) d3d11_gpu_.on_window_resized();
@@ -1710,9 +1804,32 @@ void SdlHost::render_overlay(int backend_kind) {
                   caption,242,247,255,255);
     };
     if (!settings_open_) {
+        const float idle = std::chrono::duration<float>(std::chrono::steady_clock::now() -
+                                                        last_touch_activity_).count();
+        const bool held = std::any_of(touch_fingers_.begin(), touch_fingers_.end(),
+                                      [](const auto &finger) { return finger.second != 0u; });
+        const float opacity = touch_auto_fade_ && !held ?
+            1.0f - 0.80f * std::clamp((idle - 3.0f) / 0.65f, 0.0f, 1.0f) : 1.0f;
         for (const auto &item : mobile_buttons(ui_logical_w_, ui_logical_h_)) {
-            if (item.mask == 0u || settings_.show_control_hints)
-                button(item.x,item.y,item.w,item.h,item.label,(last_pad_.buttons&item.mask)!=0u);
+            if (item.mask != 0u && !settings_.show_control_hints) continue;
+            const bool pressed = (last_pad_.buttons & item.mask) != 0u;
+            const float alpha = item.mask == 0u ? std::max(opacity, 0.65f) : opacity;
+            const float radius = item.mask & (psp_button::kTriangle | psp_button::kCross |
+                                              psp_button::kCircle | psp_button::kSquare) ? item.h/2 : 7.0f;
+            constexpr int bands = 12;
+            const float band_height = item.h / bands;
+            for (int band = 0; band < bands; ++band) {
+                const float y = band * band_height;
+                const float corner = std::max(0.0f, radius - std::min(y+band_height/2,
+                                                                     item.h-y-band_height/2));
+                const float inset = radius - std::sqrt(radius*radius - corner*corner);
+                fill_rect(item.x+inset,item.y+y,item.w-2*inset,band_height,255,255,255,
+                          static_cast<std::uint8_t>((pressed ? 98 : 44)*alpha));
+            }
+            const float label_x = item.x + (item.w-static_cast<float>(std::strlen(item.label))*8.0f)/2;
+            const float label_y = item.y + item.h/2 - 4;
+            draw_text(label_x+1,label_y+1,item.label,0,0,0,static_cast<std::uint8_t>(142*alpha));
+            draw_text(label_x,label_y,item.label,255,255,255,static_cast<std::uint8_t>(225*alpha));
         }
         if (settings_.show_fps_hud) {
             char fps[64];
@@ -1722,11 +1839,12 @@ void SdlHost::render_overlay(int backend_kind) {
     } else {
         const auto m = mobile_menu(ui_logical_w_,ui_logical_h_);
         fill_rect(m.x,m.y,m.w,266,10,18,32,238);
-        for (int i=0; i<3; ++i)
-            button(m.x+i*m.w/3,m.y,m.w/3,36,mobile_tabs[i],menu_tab_==i);
+        for (int i=0; i<4; ++i)
+            button(m.x+i*m.w/4,m.y,m.w/4,36,mobile_tabs[i],menu_tab_==i);
         const auto option = [&](std::size_t row, const char *label, const char *value) {
             const float y = m.y+44+static_cast<float>(row)*m.row_h;
-            fill_rect(m.x+8,y,m.w-16,30,27,43,66,240);
+            fill_rect(m.x+8,y,m.w-16,26,27,43,66,240);
+            if (static_cast<int>(row) == menu_cursor_) stroke_rect(m.x+8,y,m.w-16,26,115,160,222,180);
             draw_text(m.x+16,y+11,label,228,239,250,255);
             draw_text(m.x+m.w/2,y+11,value,255,223,150,255);
         };
@@ -1736,17 +1854,30 @@ void SdlHost::render_overlay(int backend_kind) {
                 renderer = settings_.gpu_backend == 2 ? "Vulkan after restart" : "Software after restart";
             const char *values[] = {renderer,internal_res_label(settings_.internal_scale),
                 settings_.hd_textures ? "On" : "Off",frame_gen_label(settings_.frame_gen),
-                framerate_label(settings_.framerate_mode)};
+                framerate_label(settings_.framerate_mode),mobile_aspect_modes[settings_.scaling_mode]};
             for (std::size_t i=0;i<std::size(mobile_video);++i) option(i,mobile_video[i].label,values[i]);
         } else if (menu_tab_==1) {
             char volume[20];
             std::snprintf(volume,sizeof(volume),"< %d%% >",settings_.master_volume);
             const char *values[] = {volume,settings_.muted ? "On" : "Off"};
             for (std::size_t i=0;i<std::size(mobile_audio);++i) option(i,mobile_audio[i].label,values[i]);
-        } else {
+        } else if (menu_tab_==2) {
             option(0,"On-screen controls",settings_.show_control_hints ? "On" : "Off");
-            draw_text(m.x+16,m.y+98,"D-pad: Move   A: Confirm   B: Back",225,236,255,255);
-            draw_text(m.x+16,m.y+121,"Hold a direction and tap a button.",225,236,255,255);
+            option(1,"Fade when idle",touch_auto_fade_ ? "After 3 seconds" : "Off");
+            draw_text(m.x+16,m.y+115,"Touch to bring back the controls.",225,236,255,255);
+        } else {
+            const auto connected = input_.active_controller_summary();
+            const auto action = static_cast<GameAction>(mobile_pad_action_);
+            const auto binding = InputManager::pad_label(settings_.controls.pad_button[mobile_pad_action_],
+                                                         input_.detected_controller_family());
+            option(0,"< PSP button >",InputManager::action_base_name(action));
+            option(1,"Change binding",capturing_action_ >= 0 ? "Press button or move stick" : binding.c_str());
+            option(2,"Reset bindings","Restore defaults");
+            const auto status = connected == "Keyboard+Mouse" ? std::string("No controller connected") :
+                                                               connected.substr(0, 49);
+            draw_text(m.x+16,m.y+137,status.c_str(),225,236,255,255);
+            draw_text(m.x+16,m.y+160,"Pair in Android Bluetooth or connect USB.",225,236,255,255);
+            draw_text(m.x+16,m.y+183,"Shoulders: tabs   D-pad: rows   B: resume",225,236,255,255);
         }
         button(m.x+8,m.y+226,m.w-16,34,"Resume",true);
     }

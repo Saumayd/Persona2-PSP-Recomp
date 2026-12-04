@@ -65,7 +65,18 @@ decoders and license notice.
 
 ## Playing on Android
 
-Use the on-screen D-pad and PSP buttons or a connected controller. Open
-Settings to change video and audio options or hide the touch controls. Select
-Vulkan or Software under Video, then close and relaunch the app to apply
-the renderer change. If Vulkan cannot initialize, the game uses Software.
+The white on-screen controls dim after three seconds without a tap and
+brighten when touched. Use Settings > Touch to turn off fading or hide the
+controls while playing with a gamepad.
+
+Settings > Video > Aspect ratio applies immediately. Choose Original PSP,
+Integer scale, Stretch to fill, or Crop to fill. Vulkan and Software take
+effect when you relaunch the app. The game falls back to Software if Vulkan
+cannot initialize.
+
+Pair a gamepad in Android Bluetooth settings or connect it over USB. The
+Controller tab displays the detected device. Tap either side of the PSP
+button row to select an action, then choose Change binding and press the
+desired button or move the desired stick. Restore the default mappings with
+Reset bindings. You can navigate Settings using the controller shoulders,
+D-pad, confirm and back buttons.
