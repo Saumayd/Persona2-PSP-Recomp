@@ -481,7 +481,18 @@ void TexturePackManager::worker_loop() {
         }
 
         HdTextureImage decoded{};
-        const bool ok = load_image_rgba(file_path, decoded);
+        bool ok = load_image_rgba(file_path, decoded);
+#if defined(P2_ANDROID_APP)
+        // This PC pack ships a blank logo sprite. Keep the original PSP
+        // sprite on Android when the supplied replacement is transparent.
+        if (ok && file_path.filename() == "Persona2.png" &&
+            file_path.parent_path().parent_path().filename() == "308752" &&
+            std::none_of(decoded.pixels.begin(), decoded.pixels.end(),
+                         [](std::uint32_t pixel) { return (pixel & 0xFF000000u) != 0u; })) {
+            ok = false;
+            SDL_Log("Persona 2 HD textures: using original title logo");
+        }
+#endif
 
         {
             std::lock_guard<std::mutex> lock(mutex_);
