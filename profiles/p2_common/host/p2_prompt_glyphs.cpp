@@ -117,6 +117,22 @@ constexpr std::array<std::uint8_t, 9> kPsTriangle{{
     return count >= min_px && count <= max_px;
 }
 
+// A glyph of the symbol font sits inside its 16x16 cell, while a character sprite runs across cell edges.
+// The opaque pixel counts alone also match some 256x256 character sprite sheets of Innocent Sin, which then
+// got the button badges painted over the sprites (green and pink squares next to characters).
+[[nodiscard]] bool cell_border_clear(const std::uint32_t *rgba, int width, int row, int col) noexcept {
+    int opaque = 0;
+    for (int y = 0; y < 16; ++y) {
+        const std::uint32_t *src = rgba + static_cast<std::size_t>(row * 16 + y) * static_cast<std::size_t>(width) +
+                                   static_cast<std::size_t>(col * 16);
+        for (int x = 0; x < 16; ++x) {
+            if (y != 0 && y != 15 && x != 0 && x != 15) continue;
+            if (((src[x] >> 24u) & 0xFFu) > 128u) ++opaque;
+        }
+    }
+    return opaque <= 2;
+}
+
 void draw_badge_cell(std::uint32_t *rgba, int width, int row, int col,
     const std::array<std::uint8_t, 9> &glyph, std::uint32_t badge_rgb, std::uint32_t fg_rgb, bool filled_badge) noexcept {
     const int ox = col * 16;
@@ -165,7 +181,9 @@ bool patch_in_game_button_prompts(std::vector<std::uint32_t> &rgba, int width, i
         cell_matches_alpha_count(rgba.data(), width, 3, 14, 24, 72) &&
         cell_matches_alpha_count(rgba.data(), width, 5, 11, 24, 72) &&
         cell_matches_alpha_count(rgba.data(), width, 6, 0,  28, 76) &&
-        cell_matches_alpha_count(rgba.data(), width, 6, 2,  20, 64);
+        cell_matches_alpha_count(rgba.data(), width, 6, 2,  20, 64) &&
+        cell_border_clear(rgba.data(), width, 3, 14) && cell_border_clear(rgba.data(), width, 5, 11) &&
+        cell_border_clear(rgba.data(), width, 6, 0) && cell_border_clear(rgba.data(), width, 6, 2);
     if (!matches) return false;
 
     // Color values are ABGR (R in low byte).
