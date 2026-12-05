@@ -209,9 +209,11 @@ constexpr std::uint64_t kXxh64Prime5 = 0x27D4EB2F165667C5ull;
 }
 
 // PPSSPP replacement keys are independent of the legacy native dump format below.
+// `rows` is the number of texture lines PPSSPP hashed (0: the full height).
 [[nodiscard]] std::array<std::string, 8> replacement_keys(const GuestMemory &memory, const TextureState &tex,
-    bool reduced) {
+    bool reduced, std::uint32_t rows = 0u) {
     if (tex.width == 0u || tex.height == 0u) return {};
+    if (rows == 0u || rows > tex.height) rows = tex.height;
     const auto stride_pixels = tex.buffer_width != 0u ? tex.buffer_width : tex.width;
     const auto bits = texture_data_bytes(tex) * 8u / (stride_pixels * tex.height);
     if (bits == 0u) return {};
@@ -221,15 +223,15 @@ constexpr std::uint64_t kXxh64Prime5 = 0x27D4EB2F165667C5ull;
     constexpr std::uint64_t seed = 0xBACD7814u;
     std::uint32_t hash{};
     if (stride_pixels <= tex.width) {
-        const auto bytes = (stride_bytes * (tex.height - 1u) + row_bytes) / (reduced ? 2u : 1u);
+        const auto bytes = (stride_bytes * (rows - 1u) + row_bytes) / (reduced ? 2u : 1u);
         const auto *data = memory.raw_pointer(address, bytes);
         if (data == nullptr || bytes == 0u) return {};
         hash = static_cast<std::uint32_t>(xxh64(data, bytes, seed));
     } else {
         const auto bytes = row_bytes / (reduced ? 2u : 1u);
-        const auto *data = memory.raw_pointer(address, stride_bytes * (tex.height - 1u) + bytes);
+        const auto *data = memory.raw_pointer(address, stride_bytes * (rows - 1u) + bytes);
         if (data == nullptr || bytes == 0u) return {};
-        for (std::uint32_t row = 0u; row < tex.height; ++row)
+        for (std::uint32_t row = 0u; row < rows; ++row)
             hash = (hash * 11u) ^ static_cast<std::uint32_t>(xxh64(data + row * stride_bytes, bytes, seed));
     }
     const auto dimensions = (log2_pow2(tex.height) << 8u) | log2_pow2(tex.width);
@@ -305,6 +307,7 @@ void TexturePackManager::initialize(const std::string &game_title, const std::fi
     hash_map_.clear();
     entries_.clear();
     dumped_keys_.clear();
+    tall_cache_.clear();
 
     // Scan <exe_dir>/textures and optional user Documents/Persona2/textures (with game-ID subfolders).
     auto scan_with_subfolders = [this, &game_title](const std::filesystem::path &dir) {
@@ -364,6 +367,7 @@ void TexturePackManager::shutdown() {
     }
     workers_.clear();
     hash_map_.clear();
+    tall_cache_.clear();
     entries_.clear();
     initialized_ = false;
 }
@@ -488,6 +492,30 @@ void TexturePackManager::worker_loop() {
 #endif
 }
 
+// For a 512-line texture PPSSPP hashes only max(272, highest V the draws used) lines, so a pack dumped by PPSSPP
+// holds keys for some height between 272 and 511 that the full-height keys above never match. Try each of them,
+// once per texture content (the result is cached, the cache is bounded).
+std::size_t TexturePackManager::find_tall_texture(const GuestMemory &memory, const TextureState &tex) {
+    const std::string content = replacement_keys(memory, tex, false)[0];
+    if (content.empty()) return SIZE_MAX;
+    if (const auto it = tall_cache_.find(content); it != tall_cache_.end()) return it->second;
+    std::size_t idx = SIZE_MAX;
+    for (std::uint32_t rows = 272u; rows < 512u && idx == SIZE_MAX; ++rows) {
+        for (const bool reduced : {true, false}) {
+            for (const auto &key : replacement_keys(memory, tex, reduced, rows)) {
+                if (const auto it = hash_map_.find(key); it != hash_map_.end()) {
+                    idx = it->second;
+                    break;
+                }
+            }
+            if (idx != SIZE_MAX) break;
+        }
+    }
+    if (tall_cache_.size() >= 4096u) tall_cache_.clear();
+    tall_cache_.emplace(content, idx);
+    return idx;
+}
+
 const HdTextureImage *TexturePackManager::lookup_or_queue(const GuestMemory &memory, const TextureState &tex,
     std::uint64_t &out_pack_id) {
     if (!enabled_ || hash_map_.empty()) return nullptr;
@@ -502,6 +530,7 @@ const HdTextureImage *TexturePackManager::lookup_or_queue(const GuestMemory &mem
         }
         if (idx != SIZE_MAX) break;
     }
+    if (idx == SIZE_MAX && tex.height == 512u) idx = find_tall_texture(memory, tex);
     if (idx == SIZE_MAX) {
         std::string full_key, ignore_addr_key, data_hash_key, clut_data_key;
         compute_texture_pack_keys(memory, tex, full_key, ignore_addr_key, data_hash_key, clut_data_key);

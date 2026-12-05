@@ -59,6 +59,7 @@ private:
     void scan_mod(const std::filesystem::path &root);
     void parse_textures_ini(const std::filesystem::path &ini_path, const std::filesystem::path &pack_root);
     void worker_loop();
+    [[nodiscard]] std::size_t find_tall_texture(const GuestMemory &memory, const TextureState &tex);
 
     [[nodiscard]] static bool load_image_rgba(const std::filesystem::path &path, HdTextureImage &out);
     [[nodiscard]] static bool save_image_png(const std::filesystem::path &path, int w, int h, const std::uint32_t *rgba);
@@ -73,6 +74,7 @@ private:
     std::unordered_map<std::string, std::size_t> hash_map_;
     std::vector<PackEntry> entries_;
     std::unordered_set<std::string> dumped_keys_;
+    std::unordered_map<std::string, std::size_t> tall_cache_; // texture content -> entry (SIZE_MAX: none)
 
     std::mutex mutex_;
     std::condition_variable cv_;
