@@ -1377,6 +1377,9 @@ void SdlHost::pump_events(bool force) {
             }
         }
         if (ev.type == SDL_EVENT_JOYSTICK_HAT_MOTION && settings_open_) {
+            // A recognised gamepad also reports its d-pad as a joystick hat. The gamepad button events above
+            // already moved the cursor, so reading the hat too made every press move two steps.
+            if (SDL_IsGamepad(ev.jhat.which)) continue;
             const int count = current_tab_item_count();
             if ((ev.jhat.value & SDL_HAT_UP) != 0u) { menu_cursor_ = wrap_index(menu_cursor_, -1, count); sync_controls_scroll(); }
             else if ((ev.jhat.value & SDL_HAT_DOWN) != 0u) { menu_cursor_ = wrap_index(menu_cursor_, 1, count); sync_controls_scroll(); }
