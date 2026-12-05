@@ -5,8 +5,10 @@ endif()
 if(NOT DEFINED TARGET_EXE OR NOT EXISTS "${TARGET_EXE}")
     return()
 endif()
-# SEARCH_DIRS may use "|" as a separator so it survives add_custom_command argument quoting.
-string(REPLACE "|" ";" SEARCH_DIRS "${SEARCH_DIRS}")
+# SEARCH_DIRS_FILE holds the folder list (a CMake list), written at configure time.
+if(DEFINED SEARCH_DIRS_FILE AND EXISTS "${SEARCH_DIRS_FILE}")
+    file(READ "${SEARCH_DIRS_FILE}" SEARCH_DIRS)
+endif()
 file(GET_RUNTIME_DEPENDENCIES
     EXECUTABLES "${TARGET_EXE}"
     RESOLVED_DEPENDENCIES_VAR _resolved

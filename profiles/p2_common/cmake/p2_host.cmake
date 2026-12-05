@@ -189,12 +189,15 @@ function(p2_configure_host_target target_name)
                 list(APPEND _p2_dep_search_dirs "${_p2_ffmpeg_lib_dir}/../bin")
             endif()
         endif()
-        string(REPLACE ";" "|" _p2_dep_search_dirs "${_p2_dep_search_dirs}")
+        # Pass the folder list in a file: Ninja runs POST_BUILD steps inside a nested cmd.exe /C "...", where a
+        # "|" separator on the command line was read as a pipe even when quoted.
+        set(_p2_dep_dirs_file "${CMAKE_CURRENT_BINARY_DIR}/${target_name}_dll_search_dirs.txt")
+        file(WRITE "${_p2_dep_dirs_file}" "${_p2_dep_search_dirs}")
         add_custom_command(TARGET ${target_name} POST_BUILD
             COMMAND ${CMAKE_COMMAND}
                 "-DTARGET_EXE=$<TARGET_FILE:${target_name}>"
                 "-DTARGET_DIR=$<TARGET_FILE_DIR:${target_name}>"
-                "-DSEARCH_DIRS=${_p2_dep_search_dirs}"
+                "-DSEARCH_DIRS_FILE=${_p2_dep_dirs_file}"
                 -P "${PROJECT_SOURCE_DIR}/profiles/p2_common/cmake/copy_win_deps.cmake"
             COMMENT "Copying Windows runtime DLL dependencies next to ${target_name}")
     endif()
