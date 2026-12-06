@@ -11,6 +11,10 @@
     "url": "https://github.com/jmacd/xdelta/releases/download/v3.2.2/xdelta3-3.2.2-windows-x86_64.zip",
     "sha256": "d48f7651d86b78fdca397057b46601f89131f37219675df736db70af44ec3379"
   },
+  "zstd": {
+    "url": "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-v1.5.7-win64.zip",
+    "sha256": "acb4e8111511749dc7a3ebedca9b04190e37a17afeb73f55d4425dbf0b90fad9"
+  },
   "undub": {
     "url": "https://raw.githubusercontent.com/RetroAchievements/RAPatches/main/PlayStation%20Portable/Undub/3737-SMTPersona2IS-Undub.7z",
     "sha256": "a1b165753dfd7881df316dd0b4005276fe79b983b27ddafe1f614bf4f35833ea"

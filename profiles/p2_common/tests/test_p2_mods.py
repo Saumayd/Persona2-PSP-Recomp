@@ -1,8 +1,11 @@
 import hashlib
 import io
+import os
+import ssl
 import sys
 import tempfile
 import unittest
+import urllib.error
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -89,6 +92,24 @@ class ModInstallerTests(unittest.TestCase):
         self.assertEqual(prepare_p2_iso.main(["--profile", "p2is", "--game-dir", str(self.root),
                                             "--iso", str(disc), "--climax-theatre"]), 1)
         self.assertEqual(disc.read_bytes(), b"original")
+
+    def test_urlopen_ignores_empty_ca_bundle_and_retries_windows_roots(self):
+        empty_cert = self.root / "cert.pem"
+        empty_cert.write_bytes(b"")
+        p2_mods.ssl_context.cache_clear()
+        self.addCleanup(p2_mods.ssl_context.cache_clear)
+        default_paths = ssl.DefaultVerifyPaths(None, None, "SSL_CERT_FILE", str(empty_cert), "SSL_CERT_DIR", None)
+        sentinel = io.BytesIO(b"ok")
+        fallback_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        with patch.dict(os.environ, {"SSL_CERT_FILE": str(empty_cert)}, clear=False):
+            with patch("p2_mods.ssl.get_default_verify_paths", return_value=default_paths):
+                with patch("p2_mods.ssl_context", side_effect=[ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT), fallback_ctx]) as ctx_fn:
+                    with patch("p2_mods.urllib.request.urlopen",
+                               side_effect=[urllib.error.URLError(ssl.SSLCertVerificationError(1, "verify failed")), sentinel]):
+                        response = p2_mods.urlopen("https://example.invalid/patch")
+        self.assertIs(response, sentinel)
+        if os.name == "nt":
+            self.assertEqual(ctx_fn.call_args_list[-1].kwargs, {"force_windows_roots": True})
 
 
 if __name__ == "__main__":

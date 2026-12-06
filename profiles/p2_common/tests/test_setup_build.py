@@ -79,6 +79,18 @@ class SetupBuildTests(unittest.TestCase):
             setup.install_visuals(SimpleNamespace(work=self.home), {"is-hd", "portraits"}, game)
         install.assert_called_once_with("451629", game, None)
 
+    def test_bootstrap_manifest_pins_zstd_fallback(self):
+        zstd_entry = setup.SOURCES.get("zstd", {})
+        self.assertRegex(zstd_entry.get("url", ""), r"^https://github\.com/facebook/zstd/releases/download/.+\.zip$")
+        self.assertRegex(zstd_entry.get("sha256", ""), r"^[0-9a-f]{64}$")
+        bootstrap_script = (Path(__file__).resolve().parents[1] / "tools" / "setup_bootstrap.ps1").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("Unpack-ZstPackage", bootstrap_script)
+        self.assertIn("Remove-Item -LiteralPath $staging", bootstrap_script)
+        self.assertIn("Ensure-CaBundle", bootstrap_script)
+        self.assertIn("$env:SSL_CERT_FILE", bootstrap_script)
+
 
 if __name__ == "__main__":
     unittest.main()

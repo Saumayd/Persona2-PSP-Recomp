@@ -46,10 +46,62 @@ function Get-Asset([string]$Key, [string]$FileName) {
 function Expand-Tool([string]$Key, [string]$FileName, [string]$Destination, [string]$Executable) {
     if (Test-Path -LiteralPath $Executable -PathType Leaf) { return }
     $archive = Get-Asset $Key $FileName
-    New-Item -ItemType Directory -Force $Destination | Out-Null
-    & $tar -xf $archive -C $Destination
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Executable -PathType Leaf)) {
+    $tmpDest = "$Destination.$PID.tmp"
+    if (Test-Path -LiteralPath $tmpDest) { Remove-Item -LiteralPath $tmpDest -Recurse -Force }
+    if (Test-Path -LiteralPath $Destination) { Remove-Item -LiteralPath $Destination -Recurse -Force }
+    New-Item -ItemType Directory -Force $tmpDest | Out-Null
+    try {
+        if ($FileName.EndsWith(".zip", [StringComparison]::OrdinalIgnoreCase)) {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            [IO.Compression.ZipFile]::ExtractToDirectory($archive, $tmpDest)
+        } else {
+            & $tar -xf $archive -C $tmpDest
+            if ($LASTEXITCODE -ne 0) { throw "Unable to unpack $Key." }
+        }
+        New-Item -ItemType Directory -Force (Split-Path $Destination -Parent) | Out-Null
+        Move-Item -LiteralPath $tmpDest -Destination $Destination -Force
+    } finally {
+        if (Test-Path -LiteralPath $tmpDest) { Remove-Item -LiteralPath $tmpDest -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    if (-not (Test-Path -LiteralPath $Executable -PathType Leaf)) {
         throw "Unable to unpack $Key."
+    }
+}
+
+$script:TarHasZstd = ((& $tar --version 2>$null) -join "`n") -match 'libzstd'
+$script:ZstdExe = ""
+
+function Get-ZstdExe {
+    if ($script:ZstdExe -and (Test-Path -LiteralPath $script:ZstdExe -PathType Leaf)) {
+        return $script:ZstdExe
+    }
+    $exe = Join-Path $managed "zstd/zstd-v1.5.7-win64/zstd.exe"
+    Expand-Tool "zstd" "zstd-v1.5.7-win64.zip" (Join-Path $managed "zstd") $exe
+    $script:ZstdExe = $exe
+    return $exe
+}
+
+function Unpack-ZstPackage([string]$ArchivePath, [string]$StagingDir, [string]$Label) {
+    $tarArgs = @("-C", $StagingDir, "--exclude", ".BUILDINFO", "--exclude", ".MTREE", "--exclude", ".PKGINFO", "--exclude", ".INSTALL")
+    if ($script:TarHasZstd) {
+        & $tar -xf $ArchivePath @tarArgs
+        if ($LASTEXITCODE -eq 0) { return }
+        # Fall back to standalone zstd.exe if Windows bsdtar fails on this archive.
+        $script:TarHasZstd = $false
+    }
+    $zstd = Get-ZstdExe
+    $rawTar = "$ArchivePath.$PID.tar"
+    try {
+        & $zstd -d -q -f $ArchivePath -o $rawTar
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $rawTar -PathType Leaf)) {
+            throw "Unable to unpack $Label."
+        }
+        & $tar -xf $rawTar @tarArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "Unable to unpack $Label."
+        }
+    } finally {
+        if (Test-Path -LiteralPath $rawTar) { Remove-Item -LiteralPath $rawTar -Force -ErrorAction SilentlyContinue }
     }
 }
 
@@ -63,6 +115,44 @@ function Has-Compiler([string]$Prefix) {
     return (Test-Path "$Prefix/bin/g++.exe") -and (Test-Path "$Prefix/bin/gcc.exe") -and
            (Test-Path "$Prefix/bin/glslangValidator.exe") -and (Test-Path "$Prefix/bin/spirv-cross.exe") -and
            (Test-Path "$Prefix/lib/libavcodec.dll.a") -and (Test-Path "$Prefix/bin/python.exe")
+}
+
+function Ensure-CaBundle([string]$Prefix) {
+    $candidates = @($env:SSL_CERT_FILE, "$Prefix/etc/ssl/cert.pem", "$Prefix/etc/ssl/certs/ca-bundle.crt")
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf) -and ((Get-Item -LiteralPath $candidate).Length -gt 0)) {
+            $env:SSL_CERT_FILE = $candidate
+            return
+        }
+    }
+    $certDir = Join-Path $managed "certs"
+    New-Item -ItemType Directory -Force $certDir | Out-Null
+    $bundle = Join-Path $certDir "windows-ca-bundle.pem"
+    $tmp = "$bundle.$PID.tmp"
+    $now = [DateTime]::UtcNow
+    $sb = [Text.StringBuilder]::new()
+    foreach ($location in @("LocalMachine", "CurrentUser")) {
+        $store = [Security.Cryptography.X509Certificates.X509Store]::new("Root", $location)
+        $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+        try {
+            foreach ($cert in $store.Certificates) {
+                if ($cert.NotAfter.ToUniversalTime() -gt $now) {
+                    [void]$sb.AppendLine("-----BEGIN CERTIFICATE-----")
+                    [void]$sb.AppendLine([Convert]::ToBase64String($cert.RawData, [Base64FormattingOptions]::InsertLineBreaks))
+                    [void]$sb.AppendLine("-----END CERTIFICATE-----")
+                }
+            }
+        } finally {
+            $store.Close()
+        }
+    }
+    try {
+        [IO.File]::WriteAllText($tmp, $sb.ToString(), [Text.UTF8Encoding]::new($false))
+        Move-Item -LiteralPath $tmp -Destination $bundle -Force
+    } finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    }
+    $env:SSL_CERT_FILE = $bundle
 }
 
 function Install-Portables([string]$Directory) {
@@ -115,16 +205,22 @@ function Install-Portables([string]$Directory) {
 
     Write-Host "##step|13|Unpacking the Windows compiler and libraries"
     $staging = "$destination.staging"
+    if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
     New-Item -ItemType Directory -Force $staging | Out-Null
-    foreach ($package in $packages) {
-        & $tar -xf (Join-Path $downloads $package.file) -C $staging --exclude .BUILDINFO --exclude .MTREE --exclude .PKGINFO --exclude .INSTALL
-        if ($LASTEXITCODE -ne 0) { throw "Unable to unpack $($package.file)." }
+    try {
+        foreach ($package in $packages) {
+            Unpack-ZstPackage (Join-Path $downloads $package.file) $staging $package.file
+        }
+        $candidate = Join-Path $staging "ucrt64"
+        if (-not (Has-Compiler $candidate) -or -not (Test-Path "$candidate/lib/cmake/SDL3/SDL3Config.cmake")) {
+            throw "The portable setup is missing a compiler or SDL3."
+        }
+        Move-Item -LiteralPath $staging -Destination $destination
+    } finally {
+        if (Test-Path -LiteralPath $staging) {
+            Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
-    $candidate = Join-Path $staging "ucrt64"
-    if (-not (Has-Compiler $candidate) -or -not (Test-Path "$candidate/lib/cmake/SDL3/SDL3Config.cmake")) {
-        throw "The portable setup is missing a compiler or SDL3."
-    }
-    Move-Item -LiteralPath $staging -Destination $destination
     return $prefix
 }
 
@@ -135,7 +231,13 @@ function Invoke-Setup {
     $ninja = ""
     $sdl = ""
     if (-not $ForcePortable) {
-        $global = "C:\msys64\ucrt64"
+        $msysCandidates = @(
+            "C:\msys64\ucrt64",
+            (Join-Path $PSScriptRoot "../../../msys64/ucrt64"),
+            (Join-Path $PSScriptRoot "../../../../msys64/ucrt64")
+        )
+        $global = $msysCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if (-not $global) { $global = "C:\msys64\ucrt64" }
         $localCmake = Command-Path "cmake.exe"
         $localNinja = Command-Path "ninja.exe"
         $sdlCandidates = @("$global/lib/cmake/SDL3", "$global/cmake")
@@ -162,6 +264,7 @@ function Invoke-Setup {
     }
 
     $env:Path = "$ucrt\bin;" + $env:Path
+    Ensure-CaBundle $ucrt
     $psp = Join-Path $managed "pspdecrypt/pspdecrypt.exe"
     $dxc = Join-Path $managed "dxc/bin/x64/dxc.exe"
     if ($PythonDecryptScript) {

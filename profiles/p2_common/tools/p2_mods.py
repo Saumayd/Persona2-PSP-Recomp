@@ -9,13 +9,16 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 import zipfile
 import webbrowser
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -54,9 +57,87 @@ DISC_IDS = {"p2is": "ULUS10584", "p2ep": "NPJH50581"}
 VISUAL_EDITIONS = {"p2is": {"ULUS10584"}, "p2ep": {"NPJH50581", "ULJM06081"}}
 
 
-def urlopen(url: str):
-    request = urllib.request.Request(url, headers={"User-Agent": "Persona2Recomp-ModInstaller/1.0"})
-    return urllib.request.urlopen(request, timeout=45)
+def _export_windows_roots_pem() -> Path:
+    cert_dir = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "Persona2Recompiler" / "certs"
+    cert_dir.mkdir(parents=True, exist_ok=True)
+    bundle = cert_dir / "windows-ca-bundle.pem"
+    ps_exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    script = (
+        "$now=[DateTime]::UtcNow;"
+        "$sb=[Text.StringBuilder]::new();"
+        "foreach($l in 'LocalMachine','CurrentUser'){"
+        "$s=[Security.Cryptography.X509Certificates.X509Store]::new('Root',$l);"
+        "$s.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly);"
+        "try{foreach($c in $s.Certificates){"
+        "if($c.NotAfter.ToUniversalTime() -gt $now){"
+        "[void]$sb.AppendLine('-----BEGIN CERTIFICATE-----');"
+        "[void]$sb.AppendLine([Convert]::ToBase64String($c.RawData,[Base64FormattingOptions]::InsertLineBreaks));"
+        "[void]$sb.AppendLine('-----END CERTIFICATE-----')"
+        "}}}finally{$s.Close()}}"
+        "$tmp=$env:P2_CA_OUT+'.'+$PID+'.tmp';"
+        "[IO.File]::WriteAllText($tmp,$sb.ToString(),[Text.UTF8Encoding]::new($false));"
+        "Move-Item -LiteralPath $tmp -Destination $env:P2_CA_OUT -Force"
+    )
+    env = dict(os.environ)
+    env["P2_CA_OUT"] = str(bundle)
+    subprocess.run([str(ps_exe), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+                   env=env, stdin=subprocess.DEVNULL, check=True, timeout=30)
+    if not bundle.is_file() or bundle.stat().st_size == 0:
+        raise ssl.SSLError("Could not export Windows root certificates.")
+    return bundle
+
+
+@lru_cache(maxsize=2)
+def ssl_context(*, force_windows_roots: bool = False) -> ssl.SSLContext:
+    if not force_windows_roots:
+        verify = ssl.get_default_verify_paths()
+        candidates = [
+            os.environ.get("SSL_CERT_FILE"),
+            verify.cafile,
+            verify.openssl_cafile,
+            str(Path(sys.prefix) / "etc/ssl/cert.pem"),
+            str(Path(sys.prefix) / "etc/ssl/certs/ca-bundle.crt"),
+        ]
+        for item in candidates:
+            if item:
+                path = Path(item)
+                if path.is_file() and path.stat().st_size > 0:
+                    return ssl.create_default_context(cafile=str(path))
+    if os.name == "nt":
+        if hasattr(ssl, "enum_certificates"):
+            der_certs = bytearray()
+            for cert_bytes, encoding, _trust in ssl.enum_certificates("ROOT"):
+                if encoding == "x509_asn":
+                    der_certs.extend(cert_bytes)
+            if der_certs:
+                ctx = ssl.create_default_context()
+                ctx.load_verify_locations(cadata=bytes(der_certs))
+                return ctx
+        bundle = _export_windows_roots_pem()
+        os.environ.setdefault("SSL_CERT_FILE", str(bundle))
+        return ssl.create_default_context(cafile=str(bundle))
+    return ssl.create_default_context()
+
+
+def urlopen(url: str, *, data: bytes | None = None, headers: dict[str, str] | None = None, timeout: int = 45):
+    merged_headers = {"User-Agent": "Persona2Recomp-ModInstaller/1.0"}
+    if headers:
+        merged_headers.update(headers)
+    request = urllib.request.Request(url, data=data, headers=merged_headers)
+    try:
+        return urllib.request.urlopen(request, timeout=timeout, context=ssl_context())
+    except urllib.error.URLError as exc:
+        if os.name == "nt" and isinstance(exc.reason, ssl.SSLCertVerificationError):
+            return urllib.request.urlopen(request, timeout=timeout, context=ssl_context(force_windows_roots=True))
+        raise
+
+
+def resolve_tar_executable() -> str:
+    if os.name == "nt":
+        system_tar = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/tar.exe"
+        if system_tar.is_file():
+            return str(system_tar)
+    return "tar"
 
 
 def verify_archive(mod: Mod, path: Path) -> None:
@@ -104,7 +185,7 @@ def extract_archive(archive: Path, target: Path, *, verified_7z: bool = False) -
     target.mkdir()
     if verified_7z:
         # The only 7z used here is the portrait archive pinned above by SHA-256.
-        subprocess.run(["tar", "-xf", str(archive), "-C", str(target)], check=True)
+        subprocess.run([resolve_tar_executable(), "-xf", str(archive), "-C", str(target)], check=True)
         return
     with zipfile.ZipFile(archive) as package:
         infos = package.infolist()

@@ -126,10 +126,10 @@ def import_player_saves(source: Path, destination: Path, profile: str, quest_dir
 
 
 def response(url: str, *, request_data: bytes | None = None):
-    request = urllib.request.Request(url, data=request_data,
-                                     headers={"User-Agent": "Persona2Recompiler/1.2",
-                                              "Content-Type": "application/json"})
-    return urllib.request.urlopen(request, timeout=60)
+    headers = {"User-Agent": "Persona2Recompiler/1.2"}
+    if request_data is not None:
+        headers["Content-Type"] = "application/json"
+    return p2_mods.urlopen(url, data=request_data, headers=headers, timeout=60)
 
 
 def verified_download(cache: Path, key: str, name: str) -> Path:
