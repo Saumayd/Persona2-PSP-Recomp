@@ -1,6 +1,7 @@
 #include "p2_sdl_host.hpp"
 #include "p2_discord_rpc.hpp"
 #include "p2_hle.hpp"
+#include "p2_kernel.hpp"
 #include "p2_prompt_glyphs.hpp"
 
 #if defined(P2_HAS_SDL3)
@@ -56,7 +57,7 @@ constexpr std::array<ResolutionPreset, 6> kResolutions{{
 }};
 
 constexpr int kTab0ItemCount = 13;
-constexpr int kTab1ItemCount = 11;
+constexpr int kTab1ItemCount = 14;
 constexpr int kControlsVisibleRows = 10;
 constexpr int kTab2ItemCount = kGameActionCount + 2; // 16 actions + Reset Controls + Save & Back
 constexpr int kCheatsVisibleRows = 10;
@@ -86,8 +87,11 @@ constexpr std::array<const char *, kTab1ItemCount> kTab1Labels{{
     "Audio Quality",
     "Audio Volume",
     "Mute Audio",
+    "Auto-Save",
+    "Auto-Resume",
     "Discord RPC",
-    "Reset Defaults",
+    "Quick-Save (F5)",
+    "Resume Save (F9)",
     "Resume Game",
 }};
 
@@ -227,6 +231,35 @@ constexpr float kPanelH = 266.0f;
     }
 }
 
+[[nodiscard]] const char *autosave_mode_label(int mode) noexcept {
+    switch (mode) {
+    case 0: return "Off";
+    case 1: return "Every 30s + Exit";
+    case 3: return "Every 2m + Exit";
+    case 4: return "On Exit Only";
+    case 2:
+    default: return "Every 60s + Exit";
+    }
+}
+
+[[nodiscard]] int autosave_interval_seconds(int mode) noexcept {
+    switch (mode) {
+    case 1: return 30;
+    case 2: return 60;
+    case 3: return 120;
+    default: return 0;
+    }
+}
+
+[[nodiscard]] const char *autosave_resume_label(int mode) noexcept {
+    switch (mode) {
+    case 1: return "Auto-Load Launch";
+    case 2: return "Manual Only";
+    case 0:
+    default: return "Banner Prompt";
+    }
+}
+
 struct MenuLayout {
     float panel_x{};
     float panel_y{};
@@ -239,8 +272,8 @@ struct MenuLayout {
     float row_x{};
     float row_y0{};
     float row_w{};
-    float row_step{15.2f};
-    float row_h{13.8f};
+    float row_step{14.3f};
+    float row_h{13.0f};
     float close_x{};
     float close_y{};
     float close_w{18.0f};
@@ -342,7 +375,7 @@ struct MobileMenu {
 };
 
 MobileMenu mobile_menu(float w, float h) {
-    const float width = std::min(440.0f, w - 20.0f);
+    const float width = std::min(476.0f, w - 20.0f);
     return {(w-width)*0.5f, (h-266.0f)*0.5f, width};
 }
 
@@ -354,9 +387,9 @@ constexpr MobileOption mobile_video[] = {
 constexpr MobileOption mobile_audio[] = {
     {"Volume", 6}, {"Mute audio", 7},
 };
-constexpr const char *mobile_tabs[] = {"Video", "Audio", "Touch", "Pad", "Filter", "Cheats"};
+constexpr const char *mobile_tabs[] = {"Video", "Audio", "Touch", "Pad", "Filter", "Cheats", "Save"};
 constexpr int mobile_tab_count = static_cast<int>(std::size(mobile_tabs));
-constexpr int mobile_row_counts[] = {6, 2, 6, 3, 2, 6};
+constexpr int mobile_row_counts[] = {6, 2, 6, 3, 2, 6, 5};
 constexpr int kMobileCheatsPageRows = 5;
 constexpr const char *mobile_aspect_modes[] = {"Original PSP", "Integer scale", "Stretch to fill", "Crop to fill"};
 #endif
@@ -445,6 +478,7 @@ std::string SdlHost::config_file_path() const {
 
 void SdlHost::load_config() {
     settings_ = DisplaySettings{};
+    has_autosave_cfg_in_ini_ = false;
     cheats_.builtins().clear();
     persisted_cwcheats_on_.clear();
     persisted_cwcheats_off_.clear();
@@ -509,6 +543,10 @@ void SdlHost::load_config() {
         else if (key == "audio_quality") settings_.audio_quality = std::clamp(val, 0, 1);
         else if (key == "prompt_style") settings_.prompt_style = std::clamp(val, 0, 4);
         else if (key == "show_control_hints") settings_.show_control_hints = (val != 0);
+        else if (key == "autosave_mode") {
+            settings_.autosave_mode = std::clamp(val, 0, 4);
+            has_autosave_cfg_in_ini_ = true;
+        } else if (key == "autosave_resume") settings_.autosave_resume = std::clamp(val, 0, 2);
         else if (key == "cheat_inf_hp") cheats_.builtins().inf_hp = (val != 0);
         else if (key == "cheat_inf_sp") cheats_.builtins().inf_sp = (val != 0);
         else if (key == "cheat_no_encounters") cheats_.builtins().no_encounters = (val != 0);
@@ -564,7 +602,9 @@ void SdlHost::save_config(bool force_user_save) const {
             << "shader_preset=" << settings_.shader_preset << "\n"
             << "audio_quality=" << settings_.audio_quality << "\n"
             << "prompt_style=" << settings_.prompt_style << "\n"
-            << "show_control_hints=" << (settings_.show_control_hints ? 1 : 0) << "\n";
+            << "show_control_hints=" << (settings_.show_control_hints ? 1 : 0) << "\n"
+            << "autosave_mode=" << settings_.autosave_mode << "\n"
+            << "autosave_resume=" << settings_.autosave_resume << "\n";
         for (int i = 0; i < kGameActionCount; ++i) {
             out << "bind_kb_" << i << "=" << settings_.controls.key_primary[static_cast<std::size_t>(i)] << "\n"
                 << "bind_kb2_" << i << "=" << settings_.controls.key_secondary[static_cast<std::size_t>(i)] << "\n"
@@ -858,6 +898,178 @@ void SdlHost::configure_cheats(const std::filesystem::path &game_dir, std::strin
 #endif
     cheats_.configure(game_dir_, exe_dir, disc_id, data_segment_start);
     cheats_.apply_persisted_cwcheats(persisted_cwcheats_on_, persisted_cwcheats_off_);
+}
+
+std::filesystem::path SdlHost::autosave_path() const {
+    return savestate_dir_ / "autosave.p2s";
+}
+
+std::filesystem::path SdlHost::autosave_backup_path() const {
+    return savestate_dir_ / "autosave_prev.p2s";
+}
+
+std::filesystem::path SdlHost::quicksave_path() const {
+    return savestate_dir_ / "quicksave.p2s";
+}
+
+void SdlHost::show_toast(std::string message, double seconds) {
+    toast_text_ = std::move(message);
+    toast_until_ = std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(static_cast<long long>(std::max(0.5, seconds) * 1000.0));
+}
+
+void SdlHost::refresh_savestate_info() {
+    if (savestate_dir_.empty()) {
+        autosave_info_ = SaveStateInfo{};
+        quicksave_info_ = SaveStateInfo{};
+        return;
+    }
+    autosave_info_ = inspect_savestate_file(autosave_path());
+    if (!autosave_info_.valid) autosave_info_ = inspect_savestate_file(autosave_backup_path());
+    quicksave_info_ = inspect_savestate_file(quicksave_path());
+}
+
+void SdlHost::configure_savestates(psprecomp::Runtime *runtime, const std::filesystem::path &game_dir,
+    std::string_view disc_id, std::string_view profile_id) {
+    runtime_ = runtime;
+    game_dir_ = game_dir;
+    state_disc_id_ = std::string(disc_id);
+    state_profile_id_ = std::string(profile_id);
+    savestate_dir_ = game_dir / "savestates";
+    pending_state_op_ = PendingStateOp::None;
+    startup_autosave_checked_ = false;
+    exit_save_done_ = false;
+    exit_save_wait_frames_ = 0u;
+    last_autosave_time_ = std::chrono::steady_clock::now();
+
+    // Respect optional mods/autosave/autosave.ini defaults when user hasn't overridden p2_config.ini yet.
+    const std::filesystem::path mod_ini = game_dir / "mods/autosave/autosave.ini";
+    std::error_code ec;
+    if (!has_autosave_cfg_in_ini_ && std::filesystem::is_regular_file(mod_ini, ec)) {
+        std::ifstream in(mod_ini);
+        std::string line;
+        while (std::getline(in, line)) {
+            const auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            const std::string k = trim_copy(line.substr(0u, eq));
+            const int v = std::atoi(trim_copy(line.substr(eq + 1u)).c_str());
+            if (k == "enabled" && v == 0) settings_.autosave_mode = 0;
+            else if (k == "interval_sec") {
+                if (v <= 0) settings_.autosave_mode = 4;
+                else if (v <= 30) settings_.autosave_mode = 1;
+                else if (v <= 60) settings_.autosave_mode = 2;
+                else settings_.autosave_mode = 3;
+            } else if (k == "auto_resume") {
+                settings_.autosave_resume = std::clamp(v, 0, 2);
+            }
+        }
+    }
+    refresh_savestate_info();
+}
+
+bool SdlHost::autosave_eligible_now() const noexcept {
+    if (headless_ || runtime_ == nullptr || savestate_dir_.empty() || settings_.autosave_mode == 0) return false;
+    if (max_frames_ > 0u || std::getenv("P2_NO_CONFIG_SAVE") != nullptr) return false;
+    const std::uint64_t vb = kernel().vblank_count();
+    if (vb < 300u || presented_frames_ < 120u) return false;
+    return seen_game_input_ || (restored_from_state_ && vb >= restored_vblank_base_ + 90u);
+}
+
+bool SdlHost::quit_requested() const noexcept {
+    if (max_frames_ > 0u && presented_frames_ >= max_frames_) return true;
+    if (!last_pad_.quit_requested) return false;
+    if (exit_save_done_ || !autosave_eligible_now() || exit_save_wait_frames_ > 15u) return true;
+    return false;
+}
+
+void SdlHost::request_state_op(PendingStateOp op) {
+    if (runtime_ == nullptr || headless_) return;
+    pending_state_op_ = op;
+    runtime_->invalidate_chain_context();
+}
+
+void SdlHost::service_top_level_step(psprecomp::Runtime &rt) {
+    const PendingStateOp op = pending_state_op_;
+    if (op == PendingStateOp::None) return;
+    pending_state_op_ = PendingStateOp::None;
+
+    const auto finish_restore = [&](const std::filesystem::path &target, std::string_view kind_label) {
+        std::string err;
+        SaveStateInfo info{};
+        if (!restore_savestate_file(rt, gpu_.ge(), state_disc_id_, state_profile_id_, target, err, &info)) {
+            show_toast(err, 4.0);
+            std::cerr << "[savestate] load failed: " << err << "\n";
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(audio_mutex_);
+            for (auto &ring : audio_rings_) {
+                ring.read_pos = 0u;
+                ring.write_pos = 0u;
+                ring.count = 0u;
+                ring.frac_pos = 0.0;
+                ring.fade_gain = 0.0f;
+            }
+        }
+        std::uint32_t fb_addr = 0u, stride = 0u, format = 0u;
+        current_display_mode(fb_addr, stride, format);
+        if (fb_addr != 0u && stride != 0u) {
+            gpu_.extract_framebuffer_rgba(rt.memory(), fb_addr, stride, format, frame_rgba_);
+            if (active_backend_ >= 2) sdl_gpu_.begin_display_frame(rt.memory(), fb_addr, stride, format, frame_rgba_.data());
+            else if (active_backend_ == 1) d3d11_gpu_.begin_display_frame(rt.memory(), fb_addr, stride, format, frame_rgba_.data());
+            else latched_frame_rgba_ = frame_rgba_;
+            have_prev_frame_ = false;
+            have_latched_scene_ = true;
+        }
+        restored_from_state_ = true;
+        restored_vblank_base_ = info.vblank_count;
+        last_autosave_time_ = std::chrono::steady_clock::now();
+        const std::string ts = format_savestate_timestamp(info.timestamp_epoch);
+        show_toast(std::string("Resumed ") + std::string(kind_label) + (ts.empty() ? "" : (" (" + ts + ")")), 4.0);
+    };
+
+    switch (op) {
+    case PendingStateOp::AutoSave: {
+        std::filesystem::path backup = autosave_backup_path();
+        if (capture_savestate_file(rt, gpu_.ge(), state_disc_id_, state_profile_id_, autosave_path(), &backup)) {
+            last_autosave_time_ = std::chrono::steady_clock::now();
+            refresh_savestate_info();
+            show_toast("Auto-Saved", 2.5);
+        }
+        break;
+    }
+    case PendingStateOp::AutoSaveThenQuit: {
+        if (autosave_eligible_now() && snapshot_environment_safe()) {
+            std::filesystem::path backup = autosave_backup_path();
+            if (capture_savestate_file(rt, gpu_.ge(), state_disc_id_, state_profile_id_, autosave_path(), &backup)) {
+                last_autosave_time_ = std::chrono::steady_clock::now();
+            }
+        }
+        exit_save_done_ = true;
+        rt.stop("window closed");
+        break;
+    }
+    case PendingStateOp::QuickSave: {
+        if (capture_savestate_file(rt, gpu_.ge(), state_disc_id_, state_profile_id_, quicksave_path(), nullptr)) {
+            refresh_savestate_info();
+            show_toast("Quick-Saved!", 3.0);
+        } else {
+            show_toast("Quick-Save paused during cutscene/IO", 3.0);
+        }
+        break;
+    }
+    case PendingStateOp::LoadAutoSave: {
+        std::error_code ec;
+        const auto target = std::filesystem::is_regular_file(autosave_path(), ec) ? autosave_path() : autosave_backup_path();
+        finish_restore(target, "Auto-Save");
+        break;
+    }
+    case PendingStateOp::QuickLoad:
+        finish_restore(quicksave_path(), "Quick-Save");
+        break;
+    case PendingStateOp::None:
+        break;
+    }
 }
 
 bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::GuestMemory &memory, bool headless,
@@ -1182,12 +1394,29 @@ void SdlHost::adjust_menu_item(int index, int delta) {
             if (settings_.master_volume > 0 && settings_.muted && delta > 0) settings_.muted = false;
             break;
         case 7: settings_.muted = !settings_.muted; break;
-        case 8: settings_.discord_rpc = !settings_.discord_rpc; break;
-        case 9:
-            settings_ = DisplaySettings{};
-            resize_win = true;
+        case 8:
+            settings_.autosave_mode = wrap_index(settings_.autosave_mode, delta, 5);
+            last_autosave_time_ = std::chrono::steady_clock::now();
             break;
-        case 10:
+        case 9: settings_.autosave_resume = wrap_index(settings_.autosave_resume, delta, 3); break;
+        case 10: settings_.discord_rpc = !settings_.discord_rpc; break;
+        case 11:
+            changed = false;
+            save_config(true);
+            settings_open_ = false;
+            eat_game_input_ = true;
+            last_ui_activity_ = std::chrono::steady_clock::now();
+            request_state_op(PendingStateOp::QuickSave);
+            break;
+        case 12:
+            if (delta != 0 && (!autosave_info_.valid || !quicksave_info_.valid)) {
+                desktop_load_slot_ = autosave_info_.valid ? 0 : 1;
+            } else if (delta != 0) {
+                desktop_load_slot_ = wrap_index(desktop_load_slot_, delta, 2);
+            }
+            changed = false;
+            break;
+        case 13:
             settings_open_ = false;
             eat_game_input_ = true;
             last_ui_activity_ = std::chrono::steady_clock::now();
@@ -1248,6 +1477,20 @@ void SdlHost::activate_menu_item(int index) {
     if (menu_tab_ == 2 && index < kGameActionCount) {
         capturing_action_ = index;
         capturing_pad_ = (controls_col_ == 1);
+        return;
+    }
+    if (menu_tab_ == 1 && (index == 11 || index == 12)) {
+        save_config(true);
+        settings_open_ = false;
+        eat_game_input_ = true;
+        last_ui_activity_ = std::chrono::steady_clock::now();
+        if (index == 11) {
+            request_state_op(PendingStateOp::QuickSave);
+        } else {
+            const bool pick_quick = (desktop_load_slot_ == 1 && quicksave_info_.valid) ||
+                                    (!autosave_info_.valid && quicksave_info_.valid);
+            request_state_op(pick_quick ? PendingStateOp::QuickLoad : PendingStateOp::LoadAutoSave);
+        }
         return;
     }
     const int close_idx = current_tab_item_count() - 1;
@@ -1417,7 +1660,7 @@ void SdlHost::handle_overlay_mouse_click(float win_x, float win_y) {
     }
 
     const int count = current_tab_item_count();
-    const int action_start = count - 2;
+    const int action_start = (menu_tab_ == 1) ? (count - 3) : (count - 2);
     for (int i = 0; i < count; ++i) {
         const float y = m.row_y0 + static_cast<float>(i) * m.row_step;
         if (point_in_rect(lx, ly, m.row_x, y, m.row_w, m.row_h)) {
@@ -1541,6 +1784,24 @@ void SdlHost::pump_events(bool force) {
                     cheats_.apply_persisted_cwcheats(persisted_cwcheats_on_, persisted_cwcheats_off_);
                 }
             }
+        } else if (menu_tab_ == 6) {
+            if (row == 0) {
+                settings_.autosave_mode = wrap_index(settings_.autosave_mode, delta, 5);
+                last_autosave_time_ = std::chrono::steady_clock::now();
+                save_config(true);
+            } else if (row == 1) {
+                settings_.autosave_resume = wrap_index(settings_.autosave_resume, delta, 3);
+                save_config(true);
+            } else if (row == 2 && activate) {
+                resume_mobile();
+                request_state_op(PendingStateOp::QuickSave);
+            } else if (row == 3 && activate) {
+                resume_mobile();
+                request_state_op(PendingStateOp::LoadAutoSave);
+            } else if (row == 4 && activate) {
+                resume_mobile();
+                request_state_op(PendingStateOp::QuickLoad);
+            }
         }
     };
 #endif
@@ -1586,6 +1847,15 @@ void SdlHost::pump_events(bool force) {
         if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST || ev.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
             touch_fingers_.clear();
             touch_pressed_ = 0;
+            if (ev.type == SDL_EVENT_WILL_ENTER_BACKGROUND && autosave_eligible_now() && runtime_ != nullptr) {
+                if (snapshot_environment_safe()) {
+                    std::filesystem::path backup = autosave_backup_path();
+                    if (capture_savestate_file(*runtime_, gpu_.ge(), state_disc_id_, state_profile_id_, autosave_path(), &backup)) {
+                        last_autosave_time_ = now;
+                        refresh_savestate_info();
+                    }
+                }
+            }
         }
         if (ev.type == SDL_EVENT_FINGER_DOWN || ev.type == SDL_EVENT_FINGER_MOTION ||
             ev.type == SDL_EVENT_FINGER_UP || ev.type == SDL_EVENT_FINGER_CANCELED) {
@@ -1674,6 +1944,7 @@ void SdlHost::pump_events(bool force) {
                 capturing_action_ = -1;
                 settings_open_ = !settings_open_;
                 if (!settings_open_) save_config(true);
+                else refresh_savestate_info();
                 eat_game_input_ = true;
                 last_ui_activity_ = now;
 #if defined(P2_ANDROID_APP)
@@ -1682,6 +1953,27 @@ void SdlHost::pump_events(bool force) {
 #else
                 menu_cursor_ = std::min(menu_cursor_, current_tab_item_count() - 1);
 #endif
+                continue;
+            }
+            if (ev.key.key == SDLK_F5 && !ev.key.repeat && capturing_action_ < 0) {
+                settings_open_ = false;
+                eat_game_input_ = true;
+                last_ui_activity_ = now;
+                request_state_op(PendingStateOp::QuickSave);
+                continue;
+            }
+            if (ev.key.key == SDLK_F9 && !ev.key.repeat && capturing_action_ < 0) {
+                settings_open_ = false;
+                eat_game_input_ = true;
+                last_ui_activity_ = now;
+                refresh_savestate_info();
+                if (autosave_info_.valid && (!quicksave_info_.valid || autosave_info_.timestamp_epoch >= quicksave_info_.timestamp_epoch)) {
+                    request_state_op(PendingStateOp::LoadAutoSave);
+                } else if (quicksave_info_.valid) {
+                    request_state_op(PendingStateOp::QuickLoad);
+                } else {
+                    show_toast("No Auto-Save or Quick-Save found yet", 3.0);
+                }
                 continue;
             }
 #if defined(P2_ANDROID_APP)
@@ -1904,6 +2196,41 @@ void SdlHost::pump_events(bool force) {
             last_pad_.lx = 0x80u;
             last_pad_.ly = 0x80u;
         }
+    } else if (last_pad_.buttons != 0u) {
+        seen_game_input_ = true;
+    }
+
+    if (runtime_ != nullptr && !headless_) {
+        if (last_pad_.quit_requested && !exit_save_done_) {
+            if (autosave_eligible_now()) {
+                ++exit_save_wait_frames_;
+                if (pending_state_op_ != PendingStateOp::AutoSaveThenQuit) {
+                    request_state_op(PendingStateOp::AutoSaveThenQuit);
+                }
+            } else {
+                exit_save_done_ = true;
+            }
+        }
+        if (!startup_autosave_checked_ && presented_frames_ >= 10u) {
+            startup_autosave_checked_ = true;
+            refresh_savestate_info();
+            if (autosave_info_.valid && pending_state_op_ == PendingStateOp::None) {
+                if (settings_.autosave_resume == 1) {
+                    request_state_op(PendingStateOp::LoadAutoSave);
+                } else if (settings_.autosave_resume == 0) {
+                    const std::string ts = format_savestate_timestamp(autosave_info_.timestamp_epoch);
+                    show_toast("Auto-Save ready" + (ts.empty() ? "" : (" (" + ts + ")")) + " - Press F9 or F1 to Resume", 9.0);
+                }
+            }
+        }
+        const int interval_s = autosave_interval_seconds(settings_.autosave_mode);
+        if (interval_s > 0 && !settings_open_ && pending_state_op_ == PendingStateOp::None &&
+            autosave_eligible_now() && snapshot_environment_safe()) {
+            const double elapsed_s = std::chrono::duration<double>(now - last_autosave_time_).count();
+            if (elapsed_s >= static_cast<double>(interval_s)) {
+                request_state_op(PendingStateOp::AutoSave);
+            }
+        }
     }
 #endif
 }
@@ -2121,7 +2448,7 @@ void SdlHost::render_overlay(int backend_kind) {
             option(0,"Color filter",vulkan ? shader_label(settings_.shader_preset) : "Vulkan only");
             option(1,"Texture filter",upscaler_label(filter));
             draw_text(m.x+16,m.y+118,"Tap left or right to change a filter.",225,236,255,255);
-        } else {
+        } else if (menu_tab_ == 5) {
             const auto &cw = cheats_.cwcheats();
             const int total = CheatEngine::kBuiltinCount + static_cast<int>(cw.size());
             const int page_count = std::max(1, (total + kMobileCheatsPageRows - 1) / kMobileCheatsPageRows);
@@ -2145,11 +2472,35 @@ void SdlHost::render_overlay(int backend_kind) {
                 std::snprintf(page_buf, sizeof(page_buf), "Reload cheats/*.ini");
             }
             option(kMobileCheatsPageRows, page_count > 1 ? "More cheats" : "CWCheats", page_buf);
+        } else {
+            std::string auto_lbl = "No auto-save yet";
+            if (autosave_info_.valid) {
+                const std::string ts = format_savestate_timestamp(autosave_info_.timestamp_epoch);
+                auto_lbl = ts.empty() ? "Tap to Load" : ("Load (" + ts + ")");
+            }
+            std::string quick_lbl = "No quick-save";
+            if (quicksave_info_.valid) {
+                const std::string ts = format_savestate_timestamp(quicksave_info_.timestamp_epoch);
+                quick_lbl = ts.empty() ? "Tap to Load" : ("Load (" + ts + ")");
+            }
+            option(0, "Auto-Save interval", autosave_mode_label(settings_.autosave_mode));
+            option(1, "Startup Resume", autosave_resume_label(settings_.autosave_resume));
+            option(2, "Quick-Save", "Tap to Save Now");
+            option(3, "Resume Auto-Save", auto_lbl.c_str());
+            option(4, "Load Quick-Save", quick_lbl.c_str());
         }
         char fps[48];
         std::snprintf(fps, sizeof(fps), "%s | %.1f FPS", gpu_backend_tag(active_backend_), measured_fps_);
         draw_text(m.x+16,m.y+215,fps,218,229,241,255);
         button(m.x+8,m.y+226,m.w-16,34,"Resume",true);
+    }
+    if (!toast_text_.empty() && std::chrono::steady_clock::now() < toast_until_) {
+        const float tw = static_cast<float>(toast_text_.size()) * 8.0f + 16.0f;
+        const float tx = (ui_logical_w_ - tw) * 0.5f;
+        const float ty = 42.0f;
+        fill_rect(tx, ty, tw, 18.0f, 14, 24, 42, 215);
+        stroke_rect(tx, ty, tw, 18.0f, 130, 185, 250, 240);
+        draw_text(tx + 8.0f, ty + 5.0f, toast_text_.c_str(), 245, 250, 255, 255);
     }
     if (backend_kind>=2) sdl_gpu_.flush_overlay();
     else SDL_SetRenderScale(renderer_,1.0f,1.0f);
@@ -2218,6 +2569,14 @@ void SdlHost::render_overlay(int backend_kind) {
                 fill_rect(hx, hy, hw, 15.0f, 14, 18, 30, static_cast<std::uint8_t>(std::lround(180.0f * fade)));
                 stroke_rect(hx, hy, hw, 15.0f, 95, 135, 210, bd_a);
                 draw_text(hx + 6.0f, hy + 4.0f, hints, 230, 240, 255, tx_a);
+            }
+            if (!toast_text_.empty() && now < toast_until_) {
+                const float tw = static_cast<float>(toast_text_.size()) * 8.0f + 16.0f;
+                const float tx = (ui_logical_w_ - tw) * 0.5f;
+                const float ty = 26.0f;
+                fill_rect(tx, ty, tw, 17.0f, 14, 22, 38, 215);
+                stroke_rect(tx, ty, tw, 17.0f, 130, 185, 250, 240);
+                draw_text(tx + 8.0f, ty + 5.0f, toast_text_.c_str(), 245, 250, 255, 255);
             }
         }
 
@@ -2309,9 +2668,23 @@ void SdlHost::render_overlay(int backend_kind) {
                 case 5: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.audio_quality == 1 ? "Hi-Fi (Clean)" : "Standard"); break;
                 case 6: std::snprintf(val_buf, sizeof(val_buf), "< %d%% >", settings_.master_volume); break;
                 case 7: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.muted ? "Muted" : "Active"); break;
-                case 8: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.discord_rpc ? "Active" : "Off"); break;
-                case 9: std::snprintf(val_buf, sizeof(val_buf), "[Restore Defaults]"); break;
-                case 10: std::snprintf(val_buf, sizeof(val_buf), "[Save & Back]"); break;
+                case 8: std::snprintf(val_buf, sizeof(val_buf), "< %s >", autosave_mode_label(settings_.autosave_mode)); break;
+                case 9: std::snprintf(val_buf, sizeof(val_buf), "< %s >", autosave_resume_label(settings_.autosave_resume)); break;
+                case 10: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.discord_rpc ? "Active" : "Off"); break;
+                case 11: std::snprintf(val_buf, sizeof(val_buf), "[Save State Now]"); break;
+                case 12: {
+                    const bool use_quick = (desktop_load_slot_ == 1 && quicksave_info_.valid) ||
+                                           (!autosave_info_.valid && quicksave_info_.valid);
+                    const SaveStateInfo &picked = use_quick ? quicksave_info_ : autosave_info_;
+                    if (!picked.valid) {
+                        std::snprintf(val_buf, sizeof(val_buf), "[No Save Found]");
+                    } else {
+                        const std::string ts = format_savestate_timestamp(picked.timestamp_epoch);
+                        std::snprintf(val_buf, sizeof(val_buf), "< %s %s >", use_quick ? "Quick" : "Auto", ts.c_str());
+                    }
+                    break;
+                }
+                case 13: std::snprintf(val_buf, sizeof(val_buf), "[Save & Back]"); break;
                 default: break;
                 }
             }

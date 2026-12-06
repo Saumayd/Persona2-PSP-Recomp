@@ -250,6 +250,13 @@ public:
         RecompiledFunction function, RecompiledEntryFunction entry_function = nullptr);
     [[nodiscard]] std::uint64_t dispatch_work_count() const noexcept { return dispatch_work_count_; }
 
+    // Schedules unwinding back to the outer Runtime::run loop at chain depth 0.
+    void invalidate_chain_context() noexcept {
+        chain_context_invalidated_ = true;
+        ++g_runtime_thread_switch_generation_fast;
+    }
+    [[nodiscard]] std::uint32_t chain_depth() const noexcept { return chain_depth_; }
+
     AllegrexContext &cpu() noexcept;
     const AllegrexContext &cpu() const noexcept;
 

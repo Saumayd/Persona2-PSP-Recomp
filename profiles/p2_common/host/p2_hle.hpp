@@ -14,6 +14,9 @@
 
 namespace p2_psp {
 
+class BinaryWriter;
+class BinaryReader;
+
 using HleFunction = std::function<void(Runtime &, AllegrexContext &)>;
 
 [[nodiscard]] inline std::uint32_t arg(const AllegrexContext &ctx, unsigned index) noexcept {
@@ -62,5 +65,16 @@ void register_io(
 void register_media(HleRegistrar &hle);
 void register_utility(HleRegistrar &hle, const std::filesystem::path &memory_stick);
 void register_audio_codecs(HleRegistrar &hle);
+
+void serialize_io_state(BinaryWriter &out);
+[[nodiscard]] bool deserialize_io_state(BinaryReader &in);
+void serialize_media_state(BinaryWriter &out);
+[[nodiscard]] bool deserialize_media_state(BinaryReader &in);
+void current_display_mode(std::uint32_t &fb_addr, std::uint32_t &stride, std::uint32_t &format);
+void serialize_utility_state(BinaryWriter &out);
+[[nodiscard]] bool deserialize_utility_state(BinaryReader &in);
+[[nodiscard]] bool audio_codecs_snapshot_safe();
+void serialize_audio_codecs_state(BinaryWriter &out);
+[[nodiscard]] bool deserialize_audio_codecs_state(BinaryReader &in);
 
 } // namespace p2_psp

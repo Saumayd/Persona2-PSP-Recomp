@@ -1,4 +1,5 @@
 #include "p2_hle.hpp"
+#include "p2_binary_io.hpp"
 #include "p2_sas_core.hpp"
 
 #include "psprecomp/common.hpp"
@@ -1493,6 +1494,74 @@ void register_audio_codecs(HleRegistrar &hle) {
     register_sas_core(hle);
     register_atrac(hle);
     register_mpeg(hle);
+}
+
+bool audio_codecs_snapshot_safe() {
+    return codecs().mpeg_instances.empty();
+}
+
+void serialize_audio_codecs_state(BinaryWriter &out) {
+    const auto &c = codecs();
+    out.write_pod(c.pending_mpeg_packets);
+    for (std::size_t i = 0; i < kMaxAtracIds; ++i) {
+        const bool active = (c.atrac[i] != nullptr);
+        out.write_bool(active);
+        if (!active) continue;
+        const AtracSlot &s = *c.atrac[i];
+        out.write_pod(s.track.format);
+        out.write_pod(s.track.channels);
+        out.write_pod(s.track.sample_rate);
+        out.write_pod(s.track.block_align);
+        out.write_pod(s.track.data_offset);
+        out.write_pod(s.track.data_size);
+        out.write_pod(s.track.end_sample);
+        out.write_pod(s.track.loop_start);
+        out.write_pod(s.track.loop_end);
+        out.write_pod(s.track.skip);
+        out.write_blob(s.track.extradata);
+        out.write_pod(s.buffer);
+        out.write_pod(s.buffer_size);
+        out.write_pod(s.loop_num);
+        out.write_pod(s.position);
+        out.write_blob(s.stream_bytes);
+        out.write_pod(s.total_file_size);
+        out.write_pod(s.file_write_pos);
+        out.write_pod(s.packet_index);
+        out.write_bool(s.all_in_memory);
+    }
+}
+
+bool deserialize_audio_codecs_state(BinaryReader &in) {
+    std::uint32_t pending = 0u;
+    if (!in.read_pod(pending)) return false;
+    std::array<std::unique_ptr<AtracSlot>, kMaxAtracIds> restored{};
+    for (std::size_t i = 0; i < kMaxAtracIds; ++i) {
+        bool active = false;
+        if (!in.read_bool(active)) return false;
+        if (!active) continue;
+        auto s = std::make_unique<AtracSlot>();
+        if (!in.read_pod(s->track.format) || !in.read_pod(s->track.channels) ||
+            !in.read_pod(s->track.sample_rate) || !in.read_pod(s->track.block_align) ||
+            !in.read_pod(s->track.data_offset) || !in.read_pod(s->track.data_size) ||
+            !in.read_pod(s->track.end_sample) || !in.read_pod(s->track.loop_start) ||
+            !in.read_pod(s->track.loop_end) || !in.read_pod(s->track.skip) ||
+            !in.read_blob(s->track.extradata, 64u * 1024u) ||
+            !in.read_pod(s->buffer) || !in.read_pod(s->buffer_size) ||
+            !in.read_pod(s->loop_num) || !in.read_pod(s->position) ||
+            !in.read_blob(s->stream_bytes, 64u * 1024u * 1024u) ||
+            !in.read_pod(s->total_file_size) || !in.read_pod(s->file_write_pos) ||
+            !in.read_pod(s->packet_index) || !in.read_bool(s->all_in_memory)) {
+            return false;
+        }
+#if defined(P2_HAS_FFMPEG)
+        init_atrac_decoder(*s);
+#endif
+        restored[i] = std::move(s);
+    }
+    codecs().mpeg_instances.clear();
+    codecs().pending_mpeg_packets = pending;
+    codecs().atrac = std::move(restored);
+    return true;
 }
 
 } // namespace p2_psp

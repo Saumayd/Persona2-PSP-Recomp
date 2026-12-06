@@ -23,6 +23,6 @@ First run automatically downloads and verifies the build tools (UCRT64 C++ toolc
    `Android/data/io.github.saumayd.persona2.<profile>/files/game/`
    (`p2is` for Innocent Sin, `p2ep` for Eternal Punishment)
 
-## In-Game Android Controls & Cheats
+## In-Game Android Controls, Saves & Cheats
 
-- Tap the top-center **Settings** pill (or press Controller **Guide** / **F1**) for **Video**, **Audio**, **Touch**, **Pad**, **Filter**, and **Cheats** (both built-in AOT cheats and PPSSPP `cheats/<DISC_ID>.ini` CWCheat files).
+- Tap the top-center **Settings** pill (or press Controller **Guide** / **F1**) for **Video**, **Audio**, **Touch**, **Pad**, **Filter**, **Cheats** (built-in AOT cheats and PPSSPP `cheats/<DISC_ID>.ini` CWCheat files), and **Save** (**Auto-Save**, **Auto-Resume**, **Quick-Save Now**, and **Load Auto-Save**, automatically saving on exit/background when enabled).

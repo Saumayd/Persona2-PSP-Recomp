@@ -23,8 +23,8 @@ import prepare_p2_iso as prep
 SOURCE = Path(__file__).resolve().parents[3]
 SOURCES = json.loads(Path(__file__).with_name("setup_sources.json").read_text(encoding="utf-8-sig"))
 PATCHES = {
-    "p2is": {"undub", "theatre", "is-hd", "portraits", "is-prompts"},
-    "p2ep": {"english", "ep-hd", "ep-prompts", "ep-opening"},
+    "p2is": {"undub", "theatre", "is-hd", "portraits", "is-prompts", "autosave"},
+    "p2ep": {"english", "ep-hd", "ep-prompts", "ep-opening", "autosave"},
 }
 BASE_MODS = {
     "is-hd": ("308752", None),
@@ -250,6 +250,12 @@ def install_visuals(args, options: set[str], game: Path) -> None:
     for mod, variant in selected:
         if not (game / "mods" / mod).is_dir():
             p2_mods.install_mod(mod, game, variant)
+    if "autosave" in options:
+        autosave_dir = game / "mods/autosave"
+        autosave_dir.mkdir(parents=True, exist_ok=True)
+        ini = autosave_dir / "autosave.ini"
+        if not ini.is_file():
+            ini.write_text("enabled=1\ninterval_sec=60\nauto_resume=0\n", encoding="ascii")
 
 
 def generate_game(args, install: Path, game: Path) -> Path:

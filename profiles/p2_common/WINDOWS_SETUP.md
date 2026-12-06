@@ -39,6 +39,9 @@ Press **F1** in the game to choose software rendering, Direct3D 11,
 Vulkan, or Direct3D 12, and to control frame generation and HD textures.
 Change the prompt style to the PSP original if you want the downloaded
 Xbox prompt art to take precedence over the built-in overlay.
+With **Auto-Save & Quick-Resume** checked in the launcher, press **F5**
+to quick-save, **F9** to load the latest save state, or configure auto-save
+intervals and resume prompts under **F1 -> [2] System**.
 
 The last run's detailed log is stored at `%LOCALAPPDATA%/Persona2Recompiler/Setup.log`.
 

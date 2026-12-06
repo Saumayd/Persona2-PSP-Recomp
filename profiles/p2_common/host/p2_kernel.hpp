@@ -16,6 +16,9 @@
 
 namespace p2_psp {
 
+class BinaryWriter;
+class BinaryReader;
+
 using psprecomp::AllegrexContext;
 using psprecomp::Runtime;
 using SceUID = std::int32_t;
@@ -254,6 +257,10 @@ public:
     void interrupt_return_stub(AllegrexContext &ctx);
     void idle_stub(AllegrexContext &ctx);
     void guest_call_return_stub(AllegrexContext &ctx);
+
+    [[nodiscard]] bool snapshot_safe() const noexcept;
+    void serialize_state(BinaryWriter &out) const;
+    [[nodiscard]] bool deserialize_state(BinaryReader &in, AllegrexContext &active_ctx);
 
 private:
     struct FreeRange {

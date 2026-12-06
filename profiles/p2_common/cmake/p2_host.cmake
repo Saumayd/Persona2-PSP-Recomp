@@ -24,6 +24,23 @@ if(PSPRECOMP_BUILD_TESTS AND PSPRECOMP_BUILD_PROFILE_TESTS)
     target_include_directories(p2_cheats_tests PRIVATE "${P2_COMMON_HOST_DIR}")
     target_link_libraries(p2_cheats_tests PRIVATE psprecomp_core)
     add_test(NAME p2_cheats_tests COMMAND p2_cheats_tests)
+    add_executable(p2_savestate_tests
+        "${P2_COMMON_HOST_DIR}/../tests/savestate_tests.cpp"
+        "${P2_COMMON_HOST_DIR}/p2_savestate.cpp"
+        "${P2_COMMON_HOST_DIR}/p2_kernel.cpp"
+        "${P2_COMMON_HOST_DIR}/p2_ge_state.cpp"
+        "${P2_COMMON_HOST_DIR}/p2_sas_core.cpp"
+        "${P2_COMMON_HOST_DIR}/p2_hle.cpp"
+        "${P2_COMMON_HOST_DIR}/p2_hle_io.cpp"
+        "${P2_COMMON_HOST_DIR}/p2_hle_media.cpp"
+        "${P2_COMMON_HOST_DIR}/p2_hle_utility.cpp"
+        "${P2_COMMON_HOST_DIR}/p2_hle_audio_codecs.cpp"
+        "${P2_COMMON_HOST_DIR}/p2_iso.cpp"
+        ${P2_PSP_SAVE_SOURCES})
+    target_include_directories(p2_savestate_tests PRIVATE
+        "${P2_COMMON_HOST_DIR}" "${P2_PSP_SAVE_DIR}" "${P2_PSP_SAVE_DEPS}")
+    target_link_libraries(p2_savestate_tests PRIVATE psprecomp_core)
+    add_test(NAME p2_savestate_tests COMMAND p2_savestate_tests)
     add_executable(p2_psp_save_tests
         "${P2_COMMON_HOST_DIR}/../tests/psp_save_tests.cpp"
         "${P2_COMMON_HOST_DIR}/p2_hle_utility.cpp"
@@ -67,6 +84,7 @@ function(p2_configure_host_target target_name)
     target_sources(${target_name} PRIVATE
         "${P2_COMMON_HOST_DIR}/p2_bootstrap.cpp"
         "${P2_COMMON_HOST_DIR}/p2_cheats.cpp"
+        "${P2_COMMON_HOST_DIR}/p2_savestate.cpp"
         "${P2_COMMON_HOST_DIR}/p2_kernel.cpp"
         "${P2_COMMON_HOST_DIR}/p2_iso.cpp"
         "${P2_COMMON_HOST_DIR}/p2_hle.cpp"

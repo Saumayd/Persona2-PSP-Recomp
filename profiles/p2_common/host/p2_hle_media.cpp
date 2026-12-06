@@ -1,4 +1,5 @@
 #include "p2_hle.hpp"
+#include "p2_binary_io.hpp"
 #include "p2_sdl_host.hpp"
 
 #include "psprecomp/common.hpp"
@@ -386,6 +387,64 @@ void register_media(HleRegistrar &hle) {
         [output_audio](Runtime &rt, AllegrexContext &ctx) { output_audio(rt, ctx, true, false); });
     hle.bind("sceAudio", 0xE2D56B2Du, "sceAudioOutputPanned",
         [output_audio](Runtime &rt, AllegrexContext &ctx) { output_audio(rt, ctx, false, true); });
+}
+
+void current_display_mode(std::uint32_t &fb_addr, std::uint32_t &stride, std::uint32_t &format) {
+    fb_addr = media().display.framebuffer;
+    stride = media().display.buffer_width;
+    format = media().display.pixel_format;
+}
+
+void serialize_media_state(BinaryWriter &out) {
+    const auto &m = media();
+    out.write_pod(m.display);
+    out.write_pod(m.ctrl_cycle);
+    out.write_pod(m.ctrl_mode);
+    out.write_pod(m.last_ctrl_vblank);
+    out.write_pod(m.last_vcount_vblank);
+    out.write_pod(m.vcount_polls_in_vblank);
+    out.write_pod<std::uint32_t>(static_cast<std::uint32_t>(m.ge_callbacks.size()));
+    for (const auto &[id, cb] : m.ge_callbacks) {
+        out.write_pod(id);
+        out.write_pod(cb);
+    }
+    out.write_pod(m.next_ge_callback);
+    out.write_pod<std::uint32_t>(static_cast<std::uint32_t>(m.ge_lists.size()));
+    for (const auto &[id, lst] : m.ge_lists) {
+        out.write_pod(id);
+        out.write_pod(lst);
+    }
+    out.write_pod(m.next_ge_list);
+    out.write_pod(m.audio);
+}
+
+bool deserialize_media_state(BinaryReader &in) {
+    MediaState restored{};
+    if (!in.read_pod(restored.display) || !in.read_pod(restored.ctrl_cycle) || !in.read_pod(restored.ctrl_mode) ||
+        !in.read_pod(restored.last_ctrl_vblank) || !in.read_pod(restored.last_vcount_vblank) ||
+        !in.read_pod(restored.vcount_polls_in_vblank)) {
+        return false;
+    }
+    std::uint32_t cb_count = 0u;
+    if (!in.read_pod(cb_count) || cb_count > 1024u) return false;
+    for (std::uint32_t i = 0; i < cb_count; ++i) {
+        std::int32_t id = 0;
+        GeCallback cb{};
+        if (!in.read_pod(id) || !in.read_pod(cb)) return false;
+        restored.ge_callbacks.emplace(id, cb);
+    }
+    if (!in.read_pod(restored.next_ge_callback)) return false;
+    std::uint32_t lst_count = 0u;
+    if (!in.read_pod(lst_count) || lst_count > 4096u) return false;
+    for (std::uint32_t i = 0; i < lst_count; ++i) {
+        std::uint32_t id = 0u;
+        GeList lst{};
+        if (!in.read_pod(id) || !in.read_pod(lst)) return false;
+        restored.ge_lists.emplace(id, lst);
+    }
+    if (!in.read_pod(restored.next_ge_list) || !in.read_pod(restored.audio)) return false;
+    media() = std::move(restored);
+    return true;
 }
 
 } // namespace p2_psp

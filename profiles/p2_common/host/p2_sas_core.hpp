@@ -5,6 +5,11 @@
 #include <array>
 #include <cstdint>
 
+namespace p2_psp {
+class BinaryWriter;
+class BinaryReader;
+} // namespace p2_psp
+
 namespace p2_psp::audio {
 
 inline constexpr std::uint32_t kSasMaxVoices = 32u;
@@ -80,5 +85,7 @@ private:
 };
 
 [[nodiscard]] SasCore &sas_core(std::uint32_t handle);
+void serialize_sas_state(BinaryWriter &out);
+[[nodiscard]] bool deserialize_sas_state(BinaryReader &in);
 
 } // namespace p2_psp::audio

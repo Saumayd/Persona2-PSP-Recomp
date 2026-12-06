@@ -42,6 +42,8 @@ For **all eight Imported Films**, select Climax Theatre and supply your original
 
 Press **F1** to switch between Software, Direct3D 11, Vulkan, and Direct3D 12. The menu also controls frame generation, HD textures, resolution, upscaling, VSync, and the display frame rate. Use the 30 Hz simulation lock to keep normal game speed while changing the display rate. Settings are stored in `p2_config.ini` beside the game executable.
 
+With the **Auto-Save & Quick-Resume** patch enabled in the launcher (on by default), press **F5** to quick-save at any moment, **F9** to load the latest auto-save or quick-save, or configure timed/on-exit auto-saves in **F1 -> [2] System** (or the **Save** tab on Android). Snapshots are stored under `game/ms0/PSP/AUTOSAVE`.
+
 Keyboard and SDL3-compatible controllers are supported. Use a hardware renderer with **HD Textures** enabled for the visual packs. Select **PSP Original** for Prompt Style to let an installed prompt pack supply its own artwork.
 
 ## Saves and upgrades

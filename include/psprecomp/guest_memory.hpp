@@ -41,6 +41,12 @@ public:
 
     [[nodiscard]] std::uint32_t size() const noexcept;
     [[nodiscard]] std::uint32_t vram_size() const noexcept;
+    void restore_ram_bytes(const std::vector<std::uint8_t> &data) noexcept {
+        if (data.size() == bytes_.size() && !data.empty()) std::memcpy(bytes_.data(), data.data(), data.size());
+    }
+    void restore_vram_bytes(const std::vector<std::uint8_t> &data) noexcept {
+        if (data.size() == vram_.size() && !data.empty()) std::memcpy(vram_.data(), data.data(), data.size());
+    }
     // Allegrex uses cached/uncached MIPS aliases; this maps addresses such as
     // 0x44000000 and 0x88000000 to the physical VRAM/RAM windows.
     //

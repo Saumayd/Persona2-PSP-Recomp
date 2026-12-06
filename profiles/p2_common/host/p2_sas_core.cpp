@@ -1,4 +1,5 @@
 #include "p2_sas_core.hpp"
+#include "p2_binary_io.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -373,9 +374,40 @@ void SasCore::render(const psprecomp::GuestMemory &memory, std::int16_t *output,
     }
 }
 
-SasCore &sas_core(std::uint32_t handle) {
+namespace {
+
+std::map<std::uint32_t, SasCore> &sas_cores_map() {
     static std::map<std::uint32_t, SasCore> cores;
-    return cores[handle];
+    return cores;
+}
+
+} // namespace
+
+SasCore &sas_core(std::uint32_t handle) {
+    return sas_cores_map()[handle];
+}
+
+void serialize_sas_state(BinaryWriter &out) {
+    const auto &cores = sas_cores_map();
+    out.write_pod<std::uint32_t>(static_cast<std::uint32_t>(cores.size()));
+    for (const auto &[handle, core] : cores) {
+        out.write_pod(handle);
+        out.write_pod(core);
+    }
+}
+
+bool deserialize_sas_state(BinaryReader &in) {
+    std::uint32_t count = 0u;
+    if (!in.read_pod(count) || count > 1024u) return false;
+    std::map<std::uint32_t, SasCore> restored;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        std::uint32_t handle = 0u;
+        SasCore core{};
+        if (!in.read_pod(handle) || !in.read_pod(core)) return false;
+        restored.emplace(handle, core);
+    }
+    sas_cores_map() = std::move(restored);
+    return true;
 }
 
 } // namespace p2_psp::audio

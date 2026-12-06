@@ -23,6 +23,7 @@ class DialogLifecycle {
 public:
     [[nodiscard]] bool active() const noexcept { return status_ != dialog_status::kNone; }
     [[nodiscard]] std::uint32_t status() const noexcept { return status_; }
+    void set_status(std::uint32_t status) noexcept { status_ = status; }
 
     void start() noexcept { status_ = dialog_status::kInit; }
 

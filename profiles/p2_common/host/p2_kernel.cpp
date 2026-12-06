@@ -1,4 +1,5 @@
 #include "p2_kernel.hpp"
+#include "p2_binary_io.hpp"
 
 #include "psprecomp/common.hpp"
 
@@ -948,6 +949,326 @@ void Kernel::guest_call_return_stub(AllegrexContext &ctx) {
 void Kernel::idle_stub(AllegrexContext &ctx) {
     current_uid_ = 0;
     schedule(ctx);
+}
+
+bool Kernel::snapshot_safe() const noexcept {
+    if (interrupt_active_ || !pending_interrupts_.empty() || interrupt_on_return_ || !guest_calls_.empty()) {
+        return false;
+    }
+    for (const auto &[uid, thread] : threads_) {
+        (void)uid;
+        if (thread && thread->status == ThreadStatus::Waiting && thread->wait.type == WaitType::Host) return false;
+    }
+    return true;
+}
+
+void Kernel::serialize_state(BinaryWriter &out) const {
+    out.write_pod(gp_);
+    out.write_pod(pristine_context_);
+    out.write_pod(idle_vblanks_);
+    out.write_pod(next_uid_);
+    out.write_pod(current_uid_);
+    out.write_pod(next_ready_sequence_);
+    out.write_pod(now_us_);
+    out.write_pod(next_vblank_us_);
+    out.write_pod(vblank_count_);
+    out.write_bool(dispatch_enabled_);
+    out.write_bool(interrupts_enabled_);
+
+    out.write_pod<std::uint32_t>(static_cast<std::uint32_t>(threads_.size()));
+    for (const auto &[uid, thread] : threads_) {
+        out.write_pod(uid);
+        out.write_pod(thread->uid);
+        out.write_string(thread->name);
+        out.write_pod(thread->entry);
+        out.write_pod(thread->priority);
+        out.write_pod(thread->initial_priority);
+        out.write_pod(thread->attributes);
+        out.write_pod(thread->stack_size);
+        out.write_pod(thread->stack_bottom);
+        out.write_pod(thread->control_block);
+        out.write_pod(thread->gp);
+        out.write_pod(thread->stack_block);
+        out.write_pod(thread->status);
+        out.write_pod(thread->context);
+        out.write_pod(thread->wait.type);
+        out.write_pod(thread->wait.object);
+        out.write_pod(thread->wait.value);
+        out.write_pod(thread->wait.mode);
+        out.write_pod(thread->wait.out_address);
+        out.write_pod(thread->wait.timeout_address);
+        out.write_bool(thread->wait.deadline_us.has_value());
+        out.write_pod<std::uint64_t>(thread->wait.deadline_us.value_or(0u));
+        out.write_pod(thread->exit_status);
+        out.write_pod(thread->wakeup_count);
+        out.write_pod(thread->ready_sequence);
+    }
+
+    const auto write_waiters = [&](const std::deque<SceUID> &q) {
+        out.write_pod<std::uint32_t>(static_cast<std::uint32_t>(q.size()));
+        for (const SceUID id : q) out.write_pod(id);
+    };
+
+    out.write_pod<std::uint32_t>(static_cast<std::uint32_t>(semaphores.size()));
+    for (const auto &[uid, sema] : semaphores) {
+        out.write_pod(uid);
+        out.write_string(sema.name);
+        out.write_pod(sema.attributes);
+        out.write_pod(sema.count);
+        out.write_pod(sema.max_count);
+        write_waiters(sema.waiters);
+    }
+
+    out.write_pod<std::uint32_t>(static_cast<std::uint32_t>(event_flags.size()));
+    for (const auto &[uid, flag] : event_flags) {
+        out.write_pod(uid);
+        out.write_string(flag.name);
+        out.write_pod(flag.attributes);
+        out.write_pod(flag.pattern);
+        write_waiters(flag.waiters);
+    }
+
+    out.write_pod<std::uint32_t>(static_cast<std::uint32_t>(mutexes.size()));
+    for (const auto &[uid, mtx] : mutexes) {
+        out.write_pod(uid);
+        out.write_string(mtx.name);
+        out.write_pod(mtx.attributes);
+        out.write_pod(mtx.owner);
+        out.write_pod(mtx.lock_count);
+        write_waiters(mtx.waiters);
+    }
+
+    out.write_pod<std::uint32_t>(static_cast<std::uint32_t>(callbacks.size()));
+    for (const auto &[uid, cb] : callbacks) {
+        out.write_pod(uid);
+        out.write_string(cb.name);
+        out.write_pod(cb.function);
+        out.write_pod(cb.argument);
+        out.write_pod(cb.owner);
+        out.write_pod(cb.notify_count);
+        out.write_pod(cb.notify_argument);
+        out.write_bool(cb.pending);
+    }
+
+    out.write_pod<std::uint32_t>(static_cast<std::uint32_t>(vtimers.size()));
+    for (const auto &[uid, vt] : vtimers) {
+        out.write_pod(uid);
+        out.write_string(vt.name);
+        out.write_bool(vt.active);
+        out.write_pod(vt.base_us);
+        out.write_pod(vt.accumulated_us);
+        out.write_pod(vt.schedule_us);
+        out.write_pod(vt.handler);
+        out.write_pod(vt.common);
+    }
+
+    out.write_pod<std::uint32_t>(static_cast<std::uint32_t>(sub_interrupts.size()));
+    for (const auto &[intr, table] : sub_interrupts) {
+        out.write_pod(intr);
+        out.write_pod<std::uint32_t>(static_cast<std::uint32_t>(table.size()));
+        for (const auto &[sub, handler] : table) {
+            out.write_pod(sub);
+            out.write_pod(handler);
+        }
+    }
+
+    out.write_pod<std::uint32_t>(static_cast<std::uint32_t>(blocks_.size()));
+    for (const auto &[uid, block] : blocks_) {
+        out.write_pod(uid);
+        out.write_string(block.name);
+        out.write_pod(block.address);
+        out.write_pod(block.size);
+    }
+
+    out.write_pod<std::uint32_t>(static_cast<std::uint32_t>(free_ranges_.size()));
+    for (const auto &range : free_ranges_) out.write_pod(range);
+}
+
+bool Kernel::deserialize_state(BinaryReader &in, AllegrexContext &active_ctx) {
+    std::uint32_t gp{};
+    AllegrexContext pristine{};
+    std::uint64_t idle_vblanks{}, next_ready{}, now_us{}, next_vblank{}, vblank_count{};
+    SceUID next_uid{}, current_uid{};
+    bool dispatch_en{}, interrupts_en{};
+    if (!in.read_pod(gp) || !in.read_pod(pristine) || !in.read_pod(idle_vblanks) || !in.read_pod(next_uid) ||
+        !in.read_pod(current_uid) || !in.read_pod(next_ready) || !in.read_pod(now_us) ||
+        !in.read_pod(next_vblank) || !in.read_pod(vblank_count) || !in.read_bool(dispatch_en) ||
+        !in.read_bool(interrupts_en)) {
+        return false;
+    }
+
+    std::uint32_t thread_count = 0u;
+    if (!in.read_pod(thread_count) || thread_count > 4096u) return false;
+    std::map<SceUID, std::unique_ptr<Thread>> new_threads;
+    for (std::uint32_t i = 0; i < thread_count; ++i) {
+        SceUID key{};
+        auto th = std::make_unique<Thread>();
+        bool has_deadline = false;
+        std::uint64_t deadline = 0u;
+        if (!in.read_pod(key) || !in.read_pod(th->uid) || !in.read_string(th->name) || !in.read_pod(th->entry) ||
+            !in.read_pod(th->priority) || !in.read_pod(th->initial_priority) || !in.read_pod(th->attributes) ||
+            !in.read_pod(th->stack_size) || !in.read_pod(th->stack_bottom) || !in.read_pod(th->control_block) ||
+            !in.read_pod(th->gp) || !in.read_pod(th->stack_block) || !in.read_pod(th->status) ||
+            !in.read_pod(th->context) || !in.read_pod(th->wait.type) || !in.read_pod(th->wait.object) ||
+            !in.read_pod(th->wait.value) || !in.read_pod(th->wait.mode) || !in.read_pod(th->wait.out_address) ||
+            !in.read_pod(th->wait.timeout_address) || !in.read_bool(has_deadline) || !in.read_pod(deadline) ||
+            !in.read_pod(th->exit_status) || !in.read_pod(th->wakeup_count) || !in.read_pod(th->ready_sequence)) {
+            return false;
+        }
+        if (th->wait.type == WaitType::Host) return false;
+        if (has_deadline) th->wait.deadline_us = deadline;
+        new_threads.emplace(key, std::move(th));
+    }
+
+    const auto read_waiters = [&](std::deque<SceUID> &q) -> bool {
+        std::uint32_t count = 0u;
+        if (!in.read_pod(count) || count > 4096u) return false;
+        q.clear();
+        for (std::uint32_t i = 0; i < count; ++i) {
+            SceUID id{};
+            if (!in.read_pod(id)) return false;
+            q.push_back(id);
+        }
+        return true;
+    };
+
+    std::uint32_t sema_count = 0u;
+    if (!in.read_pod(sema_count) || sema_count > 4096u) return false;
+    std::map<SceUID, Semaphore> new_semas;
+    for (std::uint32_t i = 0; i < sema_count; ++i) {
+        SceUID uid{};
+        Semaphore s{};
+        if (!in.read_pod(uid) || !in.read_string(s.name) || !in.read_pod(s.attributes) || !in.read_pod(s.count) ||
+            !in.read_pod(s.max_count) || !read_waiters(s.waiters)) {
+            return false;
+        }
+        new_semas.emplace(uid, std::move(s));
+    }
+
+    std::uint32_t ef_count = 0u;
+    if (!in.read_pod(ef_count) || ef_count > 4096u) return false;
+    std::map<SceUID, EventFlag> new_ef;
+    for (std::uint32_t i = 0; i < ef_count; ++i) {
+        SceUID uid{};
+        EventFlag ef{};
+        if (!in.read_pod(uid) || !in.read_string(ef.name) || !in.read_pod(ef.attributes) ||
+            !in.read_pod(ef.pattern) || !read_waiters(ef.waiters)) {
+            return false;
+        }
+        new_ef.emplace(uid, std::move(ef));
+    }
+
+    std::uint32_t mtx_count = 0u;
+    if (!in.read_pod(mtx_count) || mtx_count > 4096u) return false;
+    std::map<SceUID, Mutex> new_mtx;
+    for (std::uint32_t i = 0; i < mtx_count; ++i) {
+        SceUID uid{};
+        Mutex m{};
+        if (!in.read_pod(uid) || !in.read_string(m.name) || !in.read_pod(m.attributes) ||
+            !in.read_pod(m.owner) || !in.read_pod(m.lock_count) || !read_waiters(m.waiters)) {
+            return false;
+        }
+        new_mtx.emplace(uid, std::move(m));
+    }
+
+    std::uint32_t cb_count = 0u;
+    if (!in.read_pod(cb_count) || cb_count > 4096u) return false;
+    std::map<SceUID, Callback> new_cb;
+    for (std::uint32_t i = 0; i < cb_count; ++i) {
+        SceUID uid{};
+        Callback cb{};
+        if (!in.read_pod(uid) || !in.read_string(cb.name) || !in.read_pod(cb.function) ||
+            !in.read_pod(cb.argument) || !in.read_pod(cb.owner) || !in.read_pod(cb.notify_count) ||
+            !in.read_pod(cb.notify_argument) || !in.read_bool(cb.pending)) {
+            return false;
+        }
+        new_cb.emplace(uid, std::move(cb));
+    }
+
+    std::uint32_t vt_count = 0u;
+    if (!in.read_pod(vt_count) || vt_count > 4096u) return false;
+    std::map<SceUID, VTimer> new_vt;
+    for (std::uint32_t i = 0; i < vt_count; ++i) {
+        SceUID uid{};
+        VTimer vt{};
+        if (!in.read_pod(uid) || !in.read_string(vt.name) || !in.read_bool(vt.active) || !in.read_pod(vt.base_us) ||
+            !in.read_pod(vt.accumulated_us) || !in.read_pod(vt.schedule_us) || !in.read_pod(vt.handler) ||
+            !in.read_pod(vt.common)) {
+            return false;
+        }
+        new_vt.emplace(uid, std::move(vt));
+    }
+
+    std::uint32_t si_outer = 0u;
+    if (!in.read_pod(si_outer) || si_outer > 256u) return false;
+    std::map<std::uint32_t, std::map<std::uint32_t, SubInterruptHandler>> new_si;
+    for (std::uint32_t i = 0; i < si_outer; ++i) {
+        std::uint32_t intr{}, inner_count{};
+        if (!in.read_pod(intr) || !in.read_pod(inner_count) || inner_count > 1024u) return false;
+        auto &table = new_si[intr];
+        for (std::uint32_t j = 0; j < inner_count; ++j) {
+            std::uint32_t sub{};
+            SubInterruptHandler h{};
+            if (!in.read_pod(sub) || !in.read_pod(h)) return false;
+            table.emplace(sub, h);
+        }
+    }
+
+    std::uint32_t blk_count = 0u;
+    if (!in.read_pod(blk_count) || blk_count > 16384u) return false;
+    std::map<SceUID, MemoryBlock> new_blocks;
+    for (std::uint32_t i = 0; i < blk_count; ++i) {
+        SceUID uid{};
+        MemoryBlock b{};
+        if (!in.read_pod(uid) || !in.read_string(b.name) || !in.read_pod(b.address) || !in.read_pod(b.size)) {
+            return false;
+        }
+        new_blocks.emplace(uid, std::move(b));
+    }
+
+    std::uint32_t fr_count = 0u;
+    if (!in.read_pod(fr_count) || fr_count > 16384u) return false;
+    std::vector<FreeRange> new_fr(fr_count);
+    for (std::uint32_t i = 0; i < fr_count; ++i) {
+        if (!in.read_pod(new_fr[i])) return false;
+    }
+
+    gp_ = gp;
+    pristine_context_ = pristine;
+    idle_vblanks_ = idle_vblanks;
+    next_uid_ = next_uid;
+    current_uid_ = current_uid;
+    next_ready_sequence_ = next_ready;
+    now_us_ = now_us;
+    next_vblank_us_ = next_vblank;
+    vblank_count_ = vblank_count;
+    dispatch_enabled_ = dispatch_en;
+    interrupts_enabled_ = interrupts_en;
+    pacing_started_ = false;
+    interrupt_active_ = false;
+    interrupted_idle_ = false;
+    interrupt_on_return_ = nullptr;
+    pending_interrupts_.clear();
+    guest_calls_.clear();
+
+    threads_ = std::move(new_threads);
+    semaphores = std::move(new_semas);
+    event_flags = std::move(new_ef);
+    mutexes = std::move(new_mtx);
+    callbacks = std::move(new_cb);
+    vtimers = std::move(new_vt);
+    sub_interrupts = std::move(new_si);
+    blocks_ = std::move(new_blocks);
+    free_ranges_ = std::move(new_fr);
+
+    if (Thread *cur = current_thread(); cur != nullptr) {
+        active_ctx = cur->context;
+        psprecomp::set_runtime_thread_identity(cur->uid, cur->name);
+    } else {
+        psprecomp::set_runtime_thread_identity(kIdleIdentity, "idle");
+    }
+    if (runtime_ != nullptr) runtime_->invalidate_chain_context();
+    return true;
 }
 
 } // namespace p2_psp

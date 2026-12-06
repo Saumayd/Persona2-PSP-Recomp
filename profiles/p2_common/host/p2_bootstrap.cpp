@@ -243,6 +243,11 @@ int run_bootstrap(const ProfileIdentity &identity, int argc, char **argv) {
         (void)sdl_host().initialize(identity.title, static_cast<double>(identity.sim_hz), runtime.memory(), headless,
             game_dir);
         sdl_host().configure_cheats(game_dir, identity.disc_id, load_data_segment_start(image));
+        sdl_host().configure_savestates(&runtime, game_dir, identity.disc_id, identity.id);
+        psprecomp::set_runtime_post_dispatch_hook(
+            [](psprecomp::Runtime &rt, psprecomp::AllegrexContext &, std::uint32_t, std::int32_t) {
+                sdl_host().service_top_level_step(rt);
+            });
         if (!headless) {
             discord_presence().start(identity.discord_app_id, identity.title, identity.discord_large_image);
         }
@@ -291,6 +296,7 @@ int run_bootstrap(const ProfileIdentity &identity, int argc, char **argv) {
 #endif
 
         runtime.run(image.runtime_entry(), configured_max_dispatches(!sdl_host().active()));
+        psprecomp::set_runtime_post_dispatch_hook(nullptr);
         sdl_host().shutdown();
         if (!runtime.stop_reason().empty()) {
             std::cout << "[p2-psp] Runtime stopped: " << runtime.stop_reason() << "\n";
@@ -298,6 +304,7 @@ int run_bootstrap(const ProfileIdentity &identity, int argc, char **argv) {
         std::cout << kernel().describe_threads() << "\n";
         runtime.report_hle_histogram();
     } catch (const std::exception &ex) {
+        psprecomp::set_runtime_post_dispatch_hook(nullptr);
         sdl_host().shutdown();
         std::cerr << "[p2-psp] Bootstrap error: " << ex.what() << "\n";
 #if defined(P2_ANDROID_APP)

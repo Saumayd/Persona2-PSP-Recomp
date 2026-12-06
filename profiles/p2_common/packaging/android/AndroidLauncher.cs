@@ -149,6 +149,7 @@ internal sealed class AndroidLauncher : Form
         AddPatch(choices, "ep-hd", "PPSSPP HD textures", "p2ep");
         AddPatch(choices, "ep-prompts", "Xbox button prompts", "p2ep");
         AddPatch(choices, "ep-opening", "Restored opening", "p2ep");
+        AddPatch(choices, "autosave", "Auto-Save & Quick-Resume", "p2is|p2ep");
         form.Controls.Add(choices);
 
         var optionsPanel = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 58, Padding = new Padding(0, 6, 0, 2) };
@@ -287,7 +288,8 @@ internal sealed class AndroidLauncher : Form
         bool idle = worker == null;
         foreach (CheckBox patch in patches)
         {
-            patch.Visible = (Array.IndexOf(((string)patch.Tag).Split('|'), disc) >= 0 || (string)patch.Tag == profile) && profile != "";
+            string[] tags = ((string)patch.Tag).Split('|');
+            patch.Visible = (Array.IndexOf(tags, disc) >= 0 || Array.IndexOf(tags, profile) >= 0) && profile != "";
             patch.Enabled = idle;
         }
         installUsb.Enabled = idle;
@@ -315,6 +317,7 @@ internal sealed class AndroidLauncher : Form
             disc = Regex.Match(result, @"disc_id=([A-Z0-9]+)").Groups[1].Value;
             profile = Regex.Match(result, @"profile=(p2is|p2ep)").Groups[1].Value;
             status.Text = (profile == "p2is" ? "Innocent Sin" : "Eternal Punishment") + "  /  " + disc;
+            foreach (CheckBox patch in patches) if (patch.Name == "autosave") patch.Checked = true;
         }
         else status.Text = "This ISO could not be recognized as a supported Persona 2 disc.";
         log.Text = result.Trim();

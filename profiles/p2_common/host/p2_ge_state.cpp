@@ -1,4 +1,5 @@
 #include "p2_ge_state.hpp"
+#include "p2_binary_io.hpp"
 
 
 #include <algorithm>
@@ -1359,6 +1360,100 @@ std::uint32_t GeState::execute(const GuestMemory &memory, std::uint32_t pc, std:
         }
     }
     return pc;
+}
+
+void GeState::serialize_state(BinaryWriter &out) const {
+    out.write_pod(registers_);
+    out.write_pod(target_);
+    out.write_pod(texture_);
+    out.write_pod(blend_);
+    out.write_pod(depth_);
+    out.write_pod(alpha_test_);
+    out.write_pod(viewport_);
+    out.write_bool(culling_enabled_);
+    out.write_bool(cull_clockwise_);
+    out.write_bool(clear_mode_);
+    out.write_pod(clear_flags_);
+    out.write_pod(material_color_);
+    out.write_bool(lighting_enabled_);
+    out.write_pod(lighting_);
+    out.write_pod(fog_);
+    out.write_pod(environment_version_);
+    out.write_pod(material_version_);
+    out.write_pod(vertex_type_);
+    out.write_pod(vertex_address_);
+    out.write_pod(index_address_);
+    out.write_pod(base_extended_);
+    out.write_pod(offset_address_);
+    out.write_pod(world_);
+    out.write_pod(view_);
+    out.write_pod(projection_);
+    out.write_pod(texture_matrix_);
+    out.write_pod(bone_matrices_);
+    out.write_pod(world_write_index_);
+    out.write_pod(view_write_index_);
+    out.write_pod(view_matrix_source_);
+    out.write_pod(projection_write_index_);
+    out.write_pod(texture_write_index_);
+    out.write_pod(bone_write_index_);
+    out.write_pod<std::uint32_t>(static_cast<std::uint32_t>(call_stack_.size()));
+    for (const std::uint32_t addr : call_stack_) out.write_pod(addr);
+    out.write_pod(command_pc_);
+    out.write_pod(draw_count_);
+    out.write_pod(vertex_count_);
+    out.write_pod(unhandled_commands_);
+
+    const auto &copies = vram_copies();
+    out.write_pod<std::uint32_t>(static_cast<std::uint32_t>(copies.size()));
+    for (const auto &c : copies) out.write_pod(c);
+}
+
+bool GeState::deserialize_state(BinaryReader &in) {
+    GeState next;
+    if (!in.read_pod(next.registers_) || !in.read_pod(next.target_) || !in.read_pod(next.texture_) ||
+        !in.read_pod(next.blend_) || !in.read_pod(next.depth_) || !in.read_pod(next.alpha_test_) ||
+        !in.read_pod(next.viewport_) || !in.read_bool(next.culling_enabled_) ||
+        !in.read_bool(next.cull_clockwise_) || !in.read_bool(next.clear_mode_) ||
+        !in.read_pod(next.clear_flags_) || !in.read_pod(next.material_color_) ||
+        !in.read_bool(next.lighting_enabled_) || !in.read_pod(next.lighting_) || !in.read_pod(next.fog_) ||
+        !in.read_pod(next.environment_version_) || !in.read_pod(next.material_version_) ||
+        !in.read_pod(next.vertex_type_) || !in.read_pod(next.vertex_address_) ||
+        !in.read_pod(next.index_address_) || !in.read_pod(next.base_extended_) ||
+        !in.read_pod(next.offset_address_) || !in.read_pod(next.world_) || !in.read_pod(next.view_) ||
+        !in.read_pod(next.projection_) || !in.read_pod(next.texture_matrix_) ||
+        !in.read_pod(next.bone_matrices_) || !in.read_pod(next.world_write_index_) ||
+        !in.read_pod(next.view_write_index_) || !in.read_pod(next.view_matrix_source_) ||
+        !in.read_pod(next.projection_write_index_) || !in.read_pod(next.texture_write_index_) ||
+        !in.read_pod(next.bone_write_index_)) {
+        return false;
+    }
+    std::uint32_t stack_sz = 0u;
+    if (!in.read_pod(stack_sz) || stack_sz > 1024u) return false;
+    next.call_stack_.resize(stack_sz);
+    for (std::uint32_t i = 0; i < stack_sz; ++i) {
+        if (!in.read_pod(next.call_stack_[i])) return false;
+    }
+    if (!in.read_pod(next.command_pc_) || !in.read_pod(next.draw_count_) || !in.read_pod(next.vertex_count_) ||
+        !in.read_pod(next.unhandled_commands_)) {
+        return false;
+    }
+    std::uint32_t copy_count = 0u;
+    if (!in.read_pod(copy_count) || copy_count > 256u) return false;
+    std::vector<VramCopy> next_copies(copy_count);
+    for (std::uint32_t i = 0; i < copy_count; ++i) {
+        if (!in.read_pod(next_copies[i])) return false;
+    }
+
+    next.draw_sink_ = std::move(draw_sink_);
+    next.signal_sink_ = std::move(signal_sink_);
+    next.transfer_sink_ = std::move(transfer_sink_);
+    next.view_hook_ = std::move(view_hook_);
+    next.raw_vertices_ = raw_vertices_;
+    next.raw_also_decoded_ = raw_also_decoded_;
+    next.full_skinning_span_ = full_skinning_span_;
+    *this = std::move(next);
+    vram_copies() = std::move(next_copies);
+    return true;
 }
 
 } // namespace p2_psp::gpu

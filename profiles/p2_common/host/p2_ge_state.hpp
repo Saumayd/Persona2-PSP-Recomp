@@ -9,6 +9,11 @@
 
 // Graphics Engine state machine: turns a PSP display list into draw calls with
 // decoded vertices, independent of any rendering backend.
+namespace p2_psp {
+class BinaryWriter;
+class BinaryReader;
+} // namespace p2_psp
+
 namespace p2_psp::gpu {
 
 using psprecomp::GuestMemory;
@@ -278,6 +283,9 @@ public:
     [[nodiscard]] std::uint32_t view_matrix_source() const noexcept { return view_matrix_source_; }
     [[nodiscard]] std::uint64_t vertex_count() const noexcept { return vertex_count_; }
     [[nodiscard]] std::uint64_t unhandled_command_count() const noexcept { return unhandled_commands_; }
+
+    void serialize_state(BinaryWriter &out) const;
+    [[nodiscard]] bool deserialize_state(BinaryReader &in);
 
 private:
     // Resolves a display-list address operand against BASE and OFFSET_ADDR.

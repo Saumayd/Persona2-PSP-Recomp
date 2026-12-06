@@ -5,6 +5,7 @@
 #include "p2_display_schedule.hpp"
 #include "p2_input.hpp"
 #include "p2_postprocess.hpp"
+#include "p2_savestate.hpp"
 #include "p2_soft_gpu.hpp"
 #include "p2_sdl_gpu.hpp"
 
@@ -38,9 +39,7 @@ public:
 
     [[nodiscard]] bool active() const noexcept { return window_ != nullptr; }
     [[nodiscard]] bool headless() const noexcept { return headless_; }
-    [[nodiscard]] bool quit_requested() const noexcept {
-        return last_pad_.quit_requested || (max_frames_ > 0u && presented_frames_ >= max_frames_);
-    }
+    [[nodiscard]] bool quit_requested() const noexcept;
     [[nodiscard]] std::uint64_t presented_frames() const noexcept { return presented_frames_; }
     [[nodiscard]] double measured_fps() const noexcept { return measured_fps_; }
     [[nodiscard]] SoftwareGpu &gpu() noexcept { return gpu_; }
@@ -56,6 +55,9 @@ public:
     void configure_cheats(const std::filesystem::path &game_dir, std::string_view disc_id,
         std::uint32_t data_segment_start = 0x08BD0000u);
     [[nodiscard]] CheatEngine &cheats() noexcept { return cheats_; }
+    void configure_savestates(psprecomp::Runtime *runtime, const std::filesystem::path &game_dir,
+        std::string_view disc_id, std::string_view profile_id);
+    void service_top_level_step(psprecomp::Runtime &rt);
 
 private:
     struct AutoInputEvent {
@@ -113,6 +115,8 @@ private:
         int audio_quality{1};  // 0:Standard, 1:Hi-Fi Clean (Float + Soft-Limiter)
         int prompt_style{0};   // 0:Auto, 1:PlayStation, 2:Xbox, 3:Nintendo Switch, 4:PSP Classic
         bool show_control_hints{true};
+        int autosave_mode{2};   // 0:Off, 1:30s, 2:60s, 3:2m, 4:Exit Only
+        int autosave_resume{0}; // 0:Banner Prompt, 1:Auto-Load on Launch, 2:Manual Only
         ControlBindings controls{ControlBindings::defaults()};
     };
 
@@ -172,6 +176,34 @@ private:
     CheatEngine cheats_;
     std::vector<std::string> persisted_cwcheats_on_;
     std::vector<std::string> persisted_cwcheats_off_;
+
+    enum class PendingStateOp { None, QuickSave, QuickLoad, AutoSave, LoadAutoSave, AutoSaveThenQuit };
+    void request_state_op(PendingStateOp op);
+    void refresh_savestate_info();
+    void show_toast(std::string message, double seconds = 3.5);
+    [[nodiscard]] bool autosave_eligible_now() const noexcept;
+    [[nodiscard]] std::filesystem::path autosave_path() const;
+    [[nodiscard]] std::filesystem::path autosave_backup_path() const;
+    [[nodiscard]] std::filesystem::path quicksave_path() const;
+
+    psprecomp::Runtime *runtime_{};
+    std::string state_disc_id_;
+    std::string state_profile_id_;
+    std::filesystem::path savestate_dir_;
+    PendingStateOp pending_state_op_{PendingStateOp::None};
+    bool has_autosave_cfg_in_ini_{false};
+    bool seen_game_input_{false};
+    bool restored_from_state_{false};
+    std::uint64_t restored_vblank_base_{0u};
+    bool startup_autosave_checked_{false};
+    bool exit_save_done_{false};
+    std::uint32_t exit_save_wait_frames_{0u};
+    int desktop_load_slot_{0}; // 0:Auto-Save, 1:Quick-Save
+    std::chrono::steady_clock::time_point last_autosave_time_{std::chrono::steady_clock::now()};
+    SaveStateInfo autosave_info_{};
+    SaveStateInfo quicksave_info_{};
+    std::string toast_text_;
+    std::chrono::steady_clock::time_point toast_until_{};
 
     float ui_scale_{2.0f};
     float ui_logical_w_{454.0f};

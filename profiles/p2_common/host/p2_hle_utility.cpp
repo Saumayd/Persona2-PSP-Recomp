@@ -1,4 +1,5 @@
 #include "p2_dialog.hpp"
+#include "p2_binary_io.hpp"
 #include "p2_hle.hpp"
 #include "p2_iso.hpp"
 
@@ -413,6 +414,23 @@ void register_utility(HleRegistrar &hle, const std::filesystem::path &memory_sti
     });
     bind_lifecycle(hle, util_state().screenshot_dialog, "sceUtilityScreenshotGetStatus", 0xD81957B7u,
         "sceUtilityScreenshotUpdate", 0xAB083EA9u, "sceUtilityScreenshotShutdownStart", 0xF9E0008Cu);
+}
+
+void serialize_utility_state(BinaryWriter &out) {
+    out.write_pod(util_state().savedata_dialog.status());
+    out.write_pod(util_state().msg_dialog.status());
+    out.write_pod(util_state().install_dialog.status());
+    out.write_pod(util_state().screenshot_dialog.status());
+}
+
+bool deserialize_utility_state(BinaryReader &in) {
+    std::uint32_t s0{}, s1{}, s2{}, s3{};
+    if (!in.read_pod(s0) || !in.read_pod(s1) || !in.read_pod(s2) || !in.read_pod(s3)) return false;
+    util_state().savedata_dialog.set_status(s0);
+    util_state().msg_dialog.set_status(s1);
+    util_state().install_dialog.set_status(s2);
+    util_state().screenshot_dialog.set_status(s3);
+    return true;
 }
 
 } // namespace p2_psp

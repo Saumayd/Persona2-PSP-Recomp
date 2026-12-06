@@ -25,10 +25,10 @@ class SetupBuildTests(unittest.TestCase):
     def test_disc_and_patch_compatibility(self):
         self.assertEqual(setup.edition("ULUS10584", {"portraits", "theatre"}),
                          ("p2is", {"portraits", "is-hd", "theatre"}))
-        self.assertEqual(setup.edition("ULES01557", {"theatre"}), ("p2is", {"theatre"}))
-        self.assertEqual(setup.edition("NPJH50581", {"english", "ep-hd"}),
-                         ("p2ep", {"english", "ep-hd"}))
-        self.assertEqual(setup.edition("ULJM06081", set()), ("p2ep", set()))
+        self.assertEqual(setup.edition("ULES01557", {"theatre", "autosave"}), ("p2is", {"theatre", "autosave"}))
+        self.assertEqual(setup.edition("NPJH50581", {"english", "ep-hd", "autosave"}),
+                         ("p2ep", {"english", "ep-hd", "autosave"}))
+        self.assertEqual(setup.edition("ULJM06081", {"autosave"}), ("p2ep", {"autosave"}))
         for disc, options in [("NPJH50581", {"undub"}), ("ULES01557", {"is-hd"}),
                               ("ULJM06081", {"english"}), ("UNSUPPORTED", set())]:
             with self.subTest(disc=disc, options=options), self.assertRaises(ValueError):
@@ -76,8 +76,9 @@ class SetupBuildTests(unittest.TestCase):
         game = self.home / "game"
         (game / "mods/308752").mkdir(parents=True)
         with patch.object(setup.p2_mods, "install_mod") as install:
-            setup.install_visuals(SimpleNamespace(work=self.home), {"is-hd", "portraits"}, game)
+            setup.install_visuals(SimpleNamespace(work=self.home), {"is-hd", "portraits", "autosave"}, game)
         install.assert_called_once_with("451629", game, None)
+        self.assertIn("enabled=1", (game / "mods/autosave/autosave.ini").read_text(encoding="ascii"))
 
     def test_bootstrap_manifest_pins_zstd_fallback(self):
         zstd_entry = setup.SOURCES.get("zstd", {})

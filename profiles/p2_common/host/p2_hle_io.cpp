@@ -1,4 +1,5 @@
 #include "p2_hle.hpp"
+#include "p2_binary_io.hpp"
 #include "p2_iso.hpp"
 #include "p2_sdl_host.hpp"
 
@@ -41,6 +42,8 @@ enum class Device { Disc, MemoryStick, Unknown };
 struct OpenFile {
     enum class Kind { Disc, Host, Directory } kind{};
     std::string path;
+    std::filesystem::path host_fs_path;
+    std::uint32_t open_flags{};
     std::uint64_t disc_offset{};
     std::uint64_t size{};
     std::uint64_t position{};
@@ -141,6 +144,7 @@ std::int64_t open_file(const std::string &full_path, std::uint32_t flags) {
     const SplitPath split = split_path(full_path);
     OpenFile file;
     file.path = full_path;
+    file.open_flags = flags;
     if (split.device == Device::Disc) {
         if ((flags & kOpenWrite) != 0u) return static_cast<std::int32_t>(io_error::kReadOnly);
         const auto lbn = parse_lbn_path(split.path);
@@ -151,6 +155,7 @@ std::int64_t open_file(const std::string &full_path, std::uint32_t flags) {
         if (opening) {
             file.host = std::make_unique<std::fstream>(io().opening_movie, std::ios::binary | std::ios::in);
             if (*file.host) {
+                file.host_fs_path = io().opening_movie;
                 file.size = io().opening_movie_size;
                 file.kind = OpenFile::Kind::Host;
                 if (trace_io()) std::cout << "[io] Using the optional HD opening\n";
@@ -179,6 +184,7 @@ std::int64_t open_file(const std::string &full_path, std::uint32_t flags) {
                 file.kind = OpenFile::Kind::Directory;
             } else {
                 file.kind = OpenFile::Kind::Host;
+                file.host_fs_path = extracted;
                 file.host = std::make_unique<std::fstream>(extracted, std::ios::binary | std::ios::in);
                 if (!*file.host) return static_cast<std::int32_t>(io_error::kFileNotFound);
                 file.size = std::filesystem::file_size(extracted, ec);
@@ -197,6 +203,7 @@ std::int64_t open_file(const std::string &full_path, std::uint32_t flags) {
             if ((flags & kOpenAppend) != 0u) mode |= std::ios::app;
         }
         file.kind = OpenFile::Kind::Host;
+        file.host_fs_path = path;
         file.host = std::make_unique<std::fstream>(path, mode);
         if (!*file.host) return static_cast<std::int32_t>(io_error::kFileNotFound);
         file.size = std::filesystem::exists(path, ec) ? std::filesystem::file_size(path, ec) : 0u;
@@ -570,6 +577,52 @@ void register_io(HleRegistrar &hle, const std::filesystem::path &game_dir, const
     });
     hle.try_add("sceUmdUser", "sceUmdUnRegisterUMDCallBack",
         [](Runtime &, AllegrexContext &ctx) { kernel().finish(ctx, 0u); });
+}
+
+void serialize_io_state(BinaryWriter &out) {
+    out.write_pod(io().next_fd);
+    out.write_pod<std::uint32_t>(static_cast<std::uint32_t>(io().files.size()));
+    for (const auto &[fd, f] : io().files) {
+        out.write_pod(fd);
+        out.write_pod(f.kind);
+        out.write_string(f.path);
+        out.write_string(f.host_fs_path.generic_string());
+        out.write_pod(f.open_flags);
+        out.write_pod(f.disc_offset);
+        out.write_pod(f.size);
+        out.write_pod(f.position);
+        out.write_pod(f.async_result);
+    }
+}
+
+bool deserialize_io_state(BinaryReader &in) {
+    std::uint32_t next_fd = 3u;
+    std::uint32_t count = 0u;
+    if (!in.read_pod(next_fd) || !in.read_pod(count) || count > 4096u) return false;
+    std::map<std::uint32_t, OpenFile> restored;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        std::uint32_t fd = 0u;
+        OpenFile f{};
+        std::string fs_path_str;
+        if (!in.read_pod(fd) || !in.read_pod(f.kind) || !in.read_string(f.path) ||
+            !in.read_string(fs_path_str) || !in.read_pod(f.open_flags) || !in.read_pod(f.disc_offset) ||
+            !in.read_pod(f.size) || !in.read_pod(f.position) || !in.read_pod(f.async_result)) {
+            return false;
+        }
+        if (f.kind == OpenFile::Kind::Host && !fs_path_str.empty()) {
+            f.host_fs_path = std::filesystem::path(fs_path_str);
+            std::ios::openmode mode = std::ios::binary | std::ios::in;
+            if ((f.open_flags & kOpenWrite) != 0u) mode |= std::ios::out;
+            f.host = std::make_unique<std::fstream>(f.host_fs_path, mode);
+            if (*f.host && f.position <= f.size) {
+                f.host->seekg(static_cast<std::streamoff>(f.position));
+            }
+        }
+        restored.emplace(fd, std::move(f));
+    }
+    io().next_fd = next_fd;
+    io().files = std::move(restored);
+    return true;
 }
 
 } // namespace p2_psp
