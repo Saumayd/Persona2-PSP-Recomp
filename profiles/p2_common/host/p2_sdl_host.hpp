@@ -1,5 +1,6 @@
 #pragma once
 
+#include "p2_cheats.hpp"
 #include "p2_d3d11_gpu.hpp"
 #include "p2_display_schedule.hpp"
 #include "p2_input.hpp"
@@ -49,6 +50,9 @@ public:
     void mix_audio_stream(SDL_AudioStream *stream, int additional_bytes);
     void set_master_volume(int percent) noexcept;
     void set_muted(bool muted) noexcept;
+    void configure_cheats(const std::filesystem::path &game_dir, std::string_view disc_id,
+        std::uint32_t data_segment_start = 0x08BD0000u);
+    [[nodiscard]] CheatEngine &cheats() noexcept { return cheats_; }
 
 private:
     struct AutoInputEvent {
@@ -119,6 +123,7 @@ private:
     [[nodiscard]] std::string config_file_path() const;
 
     std::string base_title_{"Persona 2 (PSP)"};
+    std::filesystem::path game_dir_;
     std::filesystem::path mods_dir_;
     std::string dump_frame_path_;
     std::vector<std::uint64_t> dump_frames_;
@@ -139,12 +144,16 @@ private:
     bool pending_gfx_resize_{false};
     bool backend_initialized_{false};
     bool have_latched_scene_{false};
-    int menu_tab_{0}; // 0: Video & Shaders, 1: Speed, Audio & Prompts, 2: Controls
+    int menu_tab_{0}; // 0: Video, 1: System, 2: Controls, 3: Cheats
     int menu_cursor_{0};
     int controls_scroll_{0};
     int controls_col_{0};    // 0: Keyboard column, 1: Controller column
+    int cheats_scroll_{0};
     int capturing_action_{-1};
     bool capturing_pad_{false};
+    CheatEngine cheats_;
+    std::vector<std::string> persisted_cwcheats_on_;
+    std::vector<std::string> persisted_cwcheats_off_;
 
     float ui_scale_{2.0f};
     float ui_logical_w_{454.0f};

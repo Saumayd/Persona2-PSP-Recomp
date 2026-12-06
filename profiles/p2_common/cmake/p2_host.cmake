@@ -18,6 +18,12 @@ if(PSPRECOMP_BUILD_TESTS AND PSPRECOMP_BUILD_PROFILE_TESTS)
     add_executable(p2_display_schedule_tests "${P2_COMMON_HOST_DIR}/../tests/display_schedule_tests.cpp")
     target_include_directories(p2_display_schedule_tests PRIVATE "${P2_COMMON_HOST_DIR}")
     add_test(NAME p2_display_schedule_tests COMMAND p2_display_schedule_tests)
+    add_executable(p2_cheats_tests
+        "${P2_COMMON_HOST_DIR}/../tests/cheats_tests.cpp"
+        "${P2_COMMON_HOST_DIR}/p2_cheats.cpp")
+    target_include_directories(p2_cheats_tests PRIVATE "${P2_COMMON_HOST_DIR}")
+    target_link_libraries(p2_cheats_tests PRIVATE psprecomp_core)
+    add_test(NAME p2_cheats_tests COMMAND p2_cheats_tests)
     add_executable(p2_psp_save_tests
         "${P2_COMMON_HOST_DIR}/../tests/psp_save_tests.cpp"
         "${P2_COMMON_HOST_DIR}/p2_hle_utility.cpp"
@@ -34,6 +40,7 @@ endif()
 function(p2_configure_host_target target_name)
     target_sources(${target_name} PRIVATE
         "${P2_COMMON_HOST_DIR}/p2_bootstrap.cpp"
+        "${P2_COMMON_HOST_DIR}/p2_cheats.cpp"
         "${P2_COMMON_HOST_DIR}/p2_kernel.cpp"
         "${P2_COMMON_HOST_DIR}/p2_iso.cpp"
         "${P2_COMMON_HOST_DIR}/p2_hle.cpp"

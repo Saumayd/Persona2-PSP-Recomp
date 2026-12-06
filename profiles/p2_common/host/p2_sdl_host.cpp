@@ -56,6 +56,7 @@ constexpr int kTab0ItemCount = 13;
 constexpr int kTab1ItemCount = 11;
 constexpr int kControlsVisibleRows = 10;
 constexpr int kTab2ItemCount = kGameActionCount + 2; // 16 actions + Reset Controls + Save & Back
+constexpr int kCheatsVisibleRows = 10;
 
 constexpr std::array<const char *, kTab0ItemCount> kTab0Labels{{
     "GPU Backend",
@@ -227,9 +228,9 @@ struct MenuLayout {
     float panel_y{};
     float panel_w{kPanelW};
     float panel_h{kPanelH};
-    float tab_x[3]{};
+    float tab_x[4]{};
     float tab_y{};
-    float tab_w{136.0f};
+    float tab_w{101.0f};
     float tab_h{15.0f};
     float row_x{};
     float row_y0{};
@@ -251,8 +252,9 @@ struct MenuLayout {
     m.panel_x = (lw - m.panel_w) * 0.5f;
     m.panel_y = (lh - m.panel_h) * 0.5f;
     m.tab_x[0] = m.panel_x + 12.0f;
-    m.tab_x[1] = m.panel_x + 153.0f;
-    m.tab_x[2] = m.panel_x + 294.0f;
+    m.tab_x[1] = m.panel_x + 117.0f;
+    m.tab_x[2] = m.panel_x + 222.0f;
+    m.tab_x[3] = m.panel_x + 327.0f;
     m.tab_y = m.panel_y + 25.0f;
     m.row_x = m.panel_x + 12.0f;
     m.row_y0 = m.panel_y + 44.0f;
@@ -351,6 +353,9 @@ std::string SdlHost::config_file_path() const {
 
 void SdlHost::load_config() {
     settings_ = DisplaySettings{};
+    cheats_.builtins().clear();
+    persisted_cwcheats_on_.clear();
+    persisted_cwcheats_off_.clear();
     const std::string local_path = config_file_path();
     std::string chosen_path;
     std::error_code ec;
@@ -405,6 +410,15 @@ void SdlHost::load_config() {
         else if (key == "audio_quality") settings_.audio_quality = std::clamp(val, 0, 1);
         else if (key == "prompt_style") settings_.prompt_style = std::clamp(val, 0, 4);
         else if (key == "show_control_hints") settings_.show_control_hints = (val != 0);
+        else if (key == "cheat_inf_hp") cheats_.builtins().inf_hp = (val != 0);
+        else if (key == "cheat_inf_sp") cheats_.builtins().inf_sp = (val != 0);
+        else if (key == "cheat_no_encounters") cheats_.builtins().no_encounters = (val != 0);
+        else if (key == "cheat_quick_exp") cheats_.builtins().quick_exp = (val != 0);
+        else if (key == "cheat_max_money") cheats_.builtins().max_money = (val != 0);
+        else if (key == "cheat_inf_items") cheats_.builtins().inf_held_items = (val != 0);
+        else if (key == "cheat_max_items") cheats_.builtins().max_consumables = (val != 0);
+        else if (key == "cwcheat_on" && !val_str.empty()) persisted_cwcheats_on_.push_back(val_str);
+        else if (key == "cwcheat_off" && !val_str.empty()) persisted_cwcheats_off_.push_back(val_str);
         else if (key.rfind("bind_kb_", 0) == 0) {
             const int idx = std::atoi(key.c_str() + 8);
             if (idx >= 0 && idx < kGameActionCount) settings_.controls.key_primary[static_cast<std::size_t>(idx)] = val;
@@ -449,6 +463,19 @@ void SdlHost::save_config(bool force_user_save) const {
             out << "bind_kb_" << i << "=" << settings_.controls.key_primary[static_cast<std::size_t>(i)] << "\n"
                 << "bind_kb2_" << i << "=" << settings_.controls.key_secondary[static_cast<std::size_t>(i)] << "\n"
                 << "bind_pad_" << i << "=" << settings_.controls.pad_button[static_cast<std::size_t>(i)] << "\n";
+        }
+        const auto &b = cheats_.builtins();
+        out << "cheat_inf_hp=" << (b.inf_hp ? 1 : 0) << "\n"
+            << "cheat_inf_sp=" << (b.inf_sp ? 1 : 0) << "\n"
+            << "cheat_no_encounters=" << (b.no_encounters ? 1 : 0) << "\n"
+            << "cheat_quick_exp=" << (b.quick_exp ? 1 : 0) << "\n"
+            << "cheat_max_money=" << (b.max_money ? 1 : 0) << "\n"
+            << "cheat_inf_items=" << (b.inf_held_items ? 1 : 0) << "\n"
+            << "cheat_max_items=" << (b.max_consumables ? 1 : 0) << "\n";
+        for (const auto &c : cheats_.cwcheats()) {
+            if (c.enabled != c.default_enabled) {
+                out << (c.enabled ? "cwcheat_on=" : "cwcheat_off=") << c.name << "\n";
+            }
         }
     };
     write_to(config_file_path());
@@ -703,8 +730,20 @@ void SdlHost::apply_window_and_graphics(bool resize_window) {
 #endif
 }
 
+void SdlHost::configure_cheats(const std::filesystem::path &game_dir, std::string_view disc_id,
+    std::uint32_t data_segment_start) {
+    game_dir_ = game_dir;
+    std::filesystem::path exe_dir;
+#if defined(P2_HAS_SDL3)
+    if (const char *base = SDL_GetBasePath()) exe_dir = base;
+#endif
+    cheats_.configure(game_dir_, exe_dir, disc_id, data_segment_start);
+    cheats_.apply_persisted_cwcheats(persisted_cwcheats_on_, persisted_cwcheats_off_);
+}
+
 bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::GuestMemory &memory, bool headless,
     const std::filesystem::path &game_dir) {
+    game_dir_ = game_dir;
     mods_dir_ = game_dir / "mods";
     shutdown();
     base_title_ = title;
@@ -719,6 +758,7 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
     menu_cursor_ = 0;
     controls_scroll_ = 0;
     controls_col_ = 0;
+    cheats_scroll_ = 0;
     capturing_action_ = -1;
     capturing_pad_ = false;
     black_frame_streak_ = 0u;
@@ -825,6 +865,9 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
     }
 
     load_config();
+    configure_cheats(game_dir_,
+        base_title_.find("Eternal") != std::string::npos ? std::string_view("NPJH-50581")
+                                                         : std::string_view("ULUS-10584"));
     skip_auto_save_ = (!dump_frame_path_.empty() || max_frames_ > 0u || std::getenv("P2_NO_CONFIG_SAVE") != nullptr);
     if (target_hz >= 55.0 && settings_.framerate_mode == 0) settings_.framerate_mode = 1;
     if (std::getenv("P2_UNLOCK_FPS") != nullptr) {
@@ -849,7 +892,7 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
     }
     if (const char *tab_env = std::getenv("P2_OPEN_SETTINGS_TAB"); tab_env != nullptr && tab_env[0] != '\0') {
         settings_open_ = true;
-        menu_tab_ = std::clamp(std::atoi(tab_env), 0, 2);
+        menu_tab_ = std::clamp(std::atoi(tab_env), 0, 3);
         skip_auto_save_ = true;
     }
     if (const char *prompt_env = std::getenv("P2_PROMPT_STYLE"); prompt_env != nullptr && prompt_env[0] != '\0') {
@@ -948,7 +991,8 @@ void SdlHost::shutdown() {
 int SdlHost::current_tab_item_count() const noexcept {
     if (menu_tab_ == 0) return kTab0ItemCount;
     if (menu_tab_ == 1) return kTab1ItemCount;
-    return kTab2ItemCount;
+    if (menu_tab_ == 2) return kTab2ItemCount;
+    return CheatEngine::kBuiltinCount + static_cast<int>(cheats_.cwcheats().size()) + 2;
 }
 
 void SdlHost::adjust_menu_item(int index, int delta) {
@@ -1017,7 +1061,7 @@ void SdlHost::adjust_menu_item(int index, int delta) {
             break;
         default: changed = false; break;
         }
-    } else {
+    } else if (menu_tab_ == 2) {
         // Controls tab: left/right toggles between Keyboard column (0) and Controller column (1).
         if (index < kGameActionCount && delta != 0) {
             controls_col_ = (controls_col_ == 0) ? 1 : 0;
@@ -1031,6 +1075,33 @@ void SdlHost::adjust_menu_item(int index, int delta) {
             save_config(true);
             changed = false;
         }
+    } else {
+        const int cheat_total = CheatEngine::kBuiltinCount + static_cast<int>(cheats_.cwcheats().size());
+        if (index >= 0 && index < CheatEngine::kBuiltinCount) {
+            cheats_.toggle_builtin(index);
+            save_config(true);
+        } else if (index >= CheatEngine::kBuiltinCount && index < cheat_total) {
+            auto &entry = cheats_.cwcheats()[static_cast<std::size_t>(index - CheatEngine::kBuiltinCount)];
+            entry.enabled = !entry.enabled;
+            save_config(true);
+        } else if (index == cheat_total) {
+            if (delta < 0) {
+                cheats_.disable_all();
+            } else {
+                cheats_.reload_cwcheats();
+                cheats_.apply_persisted_cwcheats(persisted_cwcheats_on_, persisted_cwcheats_off_);
+            }
+            const int new_total = CheatEngine::kBuiltinCount + static_cast<int>(cheats_.cwcheats().size());
+            menu_cursor_ = std::min(menu_cursor_, new_total + 1);
+            cheats_scroll_ = std::min(cheats_scroll_, std::max(0, new_total - kCheatsVisibleRows));
+            save_config(true);
+        } else {
+            settings_open_ = false;
+            eat_game_input_ = true;
+            last_ui_activity_ = std::chrono::steady_clock::now();
+            save_config(true);
+        }
+        changed = false;
     }
     if (changed) {
         pending_gfx_apply_ = true;
@@ -1049,6 +1120,7 @@ void SdlHost::activate_menu_item(int index) {
         settings_open_ = false;
         eat_game_input_ = true;
         last_ui_activity_ = std::chrono::steady_clock::now();
+        save_config(true);
         return;
     }
     adjust_menu_item(index, 1);
@@ -1084,6 +1156,23 @@ void SdlHost::handle_overlay_mouse_move(float win_x, float win_y) {
                 menu_cursor_ = kGameActionCount;
             } else if (row == kControlsVisibleRows + 1) {
                 menu_cursor_ = kGameActionCount + 1;
+            }
+            return;
+        }
+        return;
+    }
+
+    if (menu_tab_ == 3) {
+        const int total = CheatEngine::kBuiltinCount + static_cast<int>(cheats_.cwcheats().size());
+        for (int row = 0; row < kCheatsVisibleRows + 2; ++row) {
+            const float y = m.row_y0 + static_cast<float>(row) * m.row_step;
+            if (!point_in_rect(lx, ly, m.row_x, y, m.row_w, m.row_h)) continue;
+            if (row < kCheatsVisibleRows && cheats_scroll_ + row < total) {
+                menu_cursor_ = cheats_scroll_ + row;
+            } else if (row == kCheatsVisibleRows) {
+                menu_cursor_ = total;
+            } else if (row == kCheatsVisibleRows + 1) {
+                menu_cursor_ = total + 1;
             }
             return;
         }
@@ -1144,11 +1233,12 @@ void SdlHost::handle_overlay_mouse_click(float win_x, float win_y) {
         return;
     }
 
-    for (int t = 0; t < 3; ++t) {
+    for (int t = 0; t < 4; ++t) {
         if (point_in_rect(lx, ly, m.tab_x[t], m.tab_y, m.tab_w, m.tab_h)) {
             menu_tab_ = t;
             menu_cursor_ = 0;
             controls_scroll_ = 0;
+            cheats_scroll_ = 0;
             return;
         }
     }
@@ -1165,6 +1255,26 @@ void SdlHost::handle_overlay_mouse_click(float win_x, float win_y) {
                 activate_menu_item(kGameActionCount);
             } else if (row == kControlsVisibleRows + 1) {
                 activate_menu_item(kGameActionCount + 1);
+            }
+            return;
+        }
+        return;
+    }
+
+    if (menu_tab_ == 3) {
+        const int total = CheatEngine::kBuiltinCount + static_cast<int>(cheats_.cwcheats().size());
+        for (int row = 0; row < kCheatsVisibleRows + 2; ++row) {
+            const float y = m.row_y0 + static_cast<float>(row) * m.row_step;
+            if (!point_in_rect(lx, ly, m.row_x, y, m.row_w, m.row_h)) continue;
+            if (row < kCheatsVisibleRows && cheats_scroll_ + row < total) {
+                menu_cursor_ = cheats_scroll_ + row;
+                activate_menu_item(menu_cursor_);
+            } else if (row == kCheatsVisibleRows) {
+                menu_cursor_ = total;
+                const float mid = m.row_x + 318.0f;
+                adjust_menu_item(total, lx < mid ? -1 : 1);
+            } else if (row == kCheatsVisibleRows + 1) {
+                activate_menu_item(total + 1);
             }
             return;
         }
@@ -1201,11 +1311,18 @@ void SdlHost::pump_events(bool force) {
     last_pump_ = now;
 
     const auto sync_controls_scroll = [this]() {
-        if (menu_tab_ != 2) return;
-        if (menu_cursor_ < kGameActionCount) {
+        if (menu_tab_ == 2 && menu_cursor_ < kGameActionCount) {
             if (menu_cursor_ < controls_scroll_) controls_scroll_ = menu_cursor_;
             else if (menu_cursor_ >= controls_scroll_ + kControlsVisibleRows) {
                 controls_scroll_ = menu_cursor_ - kControlsVisibleRows + 1;
+            }
+        } else if (menu_tab_ == 3) {
+            const int total = CheatEngine::kBuiltinCount + static_cast<int>(cheats_.cwcheats().size());
+            if (menu_cursor_ < total) {
+                if (menu_cursor_ < cheats_scroll_) cheats_scroll_ = menu_cursor_;
+                else if (menu_cursor_ >= cheats_scroll_ + kCheatsVisibleRows) {
+                    cheats_scroll_ = menu_cursor_ - kCheatsVisibleRows + 1;
+                }
             }
         }
     };
@@ -1260,9 +1377,16 @@ void SdlHost::pump_events(bool force) {
             if (!was_open && !settings_open_) input_.handle_sdl_event(ev, window_);
             continue;
         }
-        if (ev.type == SDL_EVENT_MOUSE_WHEEL && settings_open_ && menu_tab_ == 2) {
-            if (ev.wheel.y > 0.0f) controls_scroll_ = std::max(0, controls_scroll_ - 1);
-            else if (ev.wheel.y < 0.0f) controls_scroll_ = std::min(kGameActionCount - kControlsVisibleRows, controls_scroll_ + 1);
+        if (ev.type == SDL_EVENT_MOUSE_WHEEL && settings_open_ && (menu_tab_ == 2 || menu_tab_ == 3)) {
+            if (menu_tab_ == 2) {
+                if (ev.wheel.y > 0.0f) controls_scroll_ = std::max(0, controls_scroll_ - 1);
+                else if (ev.wheel.y < 0.0f) controls_scroll_ = std::min(kGameActionCount - kControlsVisibleRows, controls_scroll_ + 1);
+            } else {
+                const int total = CheatEngine::kBuiltinCount + static_cast<int>(cheats_.cwcheats().size());
+                const int max_scroll = std::max(0, total - kCheatsVisibleRows);
+                if (ev.wheel.y > 0.0f) cheats_scroll_ = std::max(0, cheats_scroll_ - 1);
+                else if (ev.wheel.y < 0.0f) cheats_scroll_ = std::min(max_scroll, cheats_scroll_ + 1);
+            }
             continue;
         }
         if (ev.type == SDL_EVENT_KEY_DOWN) {
@@ -1287,14 +1411,16 @@ void SdlHost::pump_events(bool force) {
                     break;
                 case SDLK_TAB:
                 case SDLK_E:
-                    menu_tab_ = wrap_index(menu_tab_, 1, 3);
+                    menu_tab_ = wrap_index(menu_tab_, 1, 4);
                     menu_cursor_ = 0;
                     controls_scroll_ = 0;
+                    cheats_scroll_ = 0;
                     break;
                 case SDLK_Q:
-                    menu_tab_ = wrap_index(menu_tab_, -1, 3);
+                    menu_tab_ = wrap_index(menu_tab_, -1, 4);
                     menu_cursor_ = 0;
                     controls_scroll_ = 0;
+                    cheats_scroll_ = 0;
                     break;
                 case SDLK_UP:
                 case SDLK_W:
@@ -1337,14 +1463,16 @@ void SdlHost::pump_events(bool force) {
                 const int count = current_tab_item_count();
                 switch (ev.gbutton.button) {
                 case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
-                    menu_tab_ = wrap_index(menu_tab_, -1, 3);
+                    menu_tab_ = wrap_index(menu_tab_, -1, 4);
                     menu_cursor_ = 0;
                     controls_scroll_ = 0;
+                    cheats_scroll_ = 0;
                     break;
                 case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
-                    menu_tab_ = wrap_index(menu_tab_, 1, 3);
+                    menu_tab_ = wrap_index(menu_tab_, 1, 4);
                     menu_cursor_ = 0;
                     controls_scroll_ = 0;
+                    cheats_scroll_ = 0;
                     break;
                 case SDL_GAMEPAD_BUTTON_DPAD_UP:
                     menu_cursor_ = wrap_index(menu_cursor_, -1, count);
@@ -1646,12 +1774,13 @@ void SdlHost::render_overlay(int backend_kind) {
     fill_rect(m.close_x, m.close_y, m.close_w, m.close_h, 160, 48, 56, 240);
     draw_text(m.close_x + 5.0f, m.close_y + 3.0f, "X", 255, 255, 255, 255);
 
-    constexpr std::array<const char *, 3> kTabTitles{{
+    constexpr std::array<const char *, 4> kTabTitles{{
         "[1] Video",
         "[2] System",
-        "[3] Controls",
+        "[3]Controls",
+        "[4] Cheats",
     }};
-    for (int t = 0; t < 3; ++t) {
+    for (int t = 0; t < 4; ++t) {
         const bool active = (menu_tab_ == t);
         fill_rect(m.tab_x[t], m.tab_y, m.tab_w, m.tab_h,
             active ? 52 : 24, active ? 84 : 32, active ? 142 : 52, 240);
@@ -1726,7 +1855,7 @@ void SdlHost::render_overlay(int backend_kind) {
             draw_text(m.row_x + 170.0f, y + 3.0f, val_buf,
                 selected ? 255 : 170, selected ? 235 : 210, selected ? 130 : 255, 255);
         }
-    } else {
+    } else if (menu_tab_ == 2) {
         // Tab 2: Custom Keyboard + Controller Mapping (scrollable 10 rows + Reset + Back)
         for (int row = 0; row < kControlsVisibleRows; ++row) {
             const int act_idx = controls_scroll_ + row;
@@ -1773,11 +1902,58 @@ void SdlHost::render_overlay(int backend_kind) {
         if (sel_bck) stroke_rect(m.row_x, back_y, m.row_w, m.row_h, 155, 200, 255, 255);
         draw_text(m.row_x + 8.0f, back_y + 3.0f, "Resume Game", sel_bck ? 255 : 210, sel_bck ? 255 : 220, sel_bck ? 255 : 235, 255);
         draw_text(m.row_x + 174.0f, back_y + 3.0f, "[Save & Back]", sel_bck ? 255 : 170, sel_bck ? 235 : 210, sel_bck ? 130 : 255, 255);
+    } else {
+        // Tab 3: Built-in Cheats + Imported PSP CWCheats
+        const auto &cws = cheats_.cwcheats();
+        const int total = CheatEngine::kBuiltinCount + static_cast<int>(cws.size());
+        for (int row = 0; row < kCheatsVisibleRows; ++row) {
+            const int idx = cheats_scroll_ + row;
+            if (idx >= total) break;
+            const float y = m.row_y0 + static_cast<float>(row) * m.row_step;
+            const bool selected = (menu_cursor_ == idx);
+            fill_rect(m.row_x, y, m.row_w, m.row_h,
+                selected ? 52 : 22, selected ? 82 : 28, selected ? 138 : 44, selected ? 235 : 190);
+            if (selected) stroke_rect(m.row_x, y, m.row_w, m.row_h, 155, 200, 255, 255);
+
+            std::string label;
+            bool is_on = false;
+            if (idx < CheatEngine::kBuiltinCount) {
+                label = CheatEngine::builtin_label(idx);
+                is_on = cheats_.builtin_enabled(idx);
+            } else {
+                const auto &cw = cws[static_cast<std::size_t>(idx - CheatEngine::kBuiltinCount)];
+                label = cw.name;
+                if (label.size() > 28u) label = label.substr(0u, 25u) + "...";
+                if (cw.has_code_patch) label += " [ASM*]";
+                is_on = cw.enabled;
+            }
+            draw_text(m.row_x + 8.0f, y + 3.0f, label.c_str(),
+                selected ? 255 : 210, selected ? 255 : 220, selected ? 255 : 235, 255);
+            draw_text(m.row_x + 292.0f, y + 3.0f, is_on ? "< On >" : "< Off >",
+                is_on ? 120 : (selected ? 255 : 170), is_on ? 245 : (selected ? 235 : 210), is_on ? 160 : (selected ? 130 : 255), 255);
+        }
+
+        const float tools_y = m.row_y0 + static_cast<float>(kCheatsVisibleRows) * m.row_step;
+        const float back_y = m.row_y0 + static_cast<float>(kCheatsVisibleRows + 1) * m.row_step;
+        const bool sel_tools = (menu_cursor_ == total);
+        const bool sel_bck = (menu_cursor_ == total + 1);
+        fill_rect(m.row_x, tools_y, m.row_w, m.row_h, sel_tools ? 52 : 22, sel_tools ? 82 : 28, sel_tools ? 138 : 44, sel_tools ? 235 : 190);
+        if (sel_tools) stroke_rect(m.row_x, tools_y, m.row_w, m.row_h, 155, 200, 255, 255);
+        char cw_stat[48]{};
+        std::snprintf(cw_stat, sizeof(cw_stat), "PSP CWCheats (%zu)", cws.size());
+        draw_text(m.row_x + 8.0f, tools_y + 3.0f, cw_stat, sel_tools ? 255 : 210, sel_tools ? 255 : 220, sel_tools ? 255 : 235, 255);
+        draw_text(m.row_x + 206.0f, tools_y + 3.0f, "< Disable All | Reload >", sel_tools ? 255 : 170, sel_tools ? 235 : 210, sel_tools ? 130 : 255, 255);
+
+        fill_rect(m.row_x, back_y, m.row_w, m.row_h, sel_bck ? 52 : 22, sel_bck ? 82 : 28, sel_bck ? 138 : 44, sel_bck ? 235 : 190);
+        if (sel_bck) stroke_rect(m.row_x, back_y, m.row_w, m.row_h, 155, 200, 255, 255);
+        draw_text(m.row_x + 8.0f, back_y + 3.0f, "Resume Game", sel_bck ? 255 : 210, sel_bck ? 255 : 220, sel_bck ? 255 : 235, 255);
+        draw_text(m.row_x + 206.0f, back_y + 3.0f, "[Save & Back]", sel_bck ? 255 : 170, sel_bck ? 235 : 210, sel_bck ? 130 : 255, 255);
     }
 
     draw_text(m.panel_x + 16.0f, m.panel_y + m.panel_h - 14.0f,
         menu_tab_ == 2 ? "Left/Right: Key|Pad  Enter/Click: Bind  Esc: Cancel"
-                       : "Tab: Switch Tab  Arrows: Move  Click/Enter: Edit",
+                       : (menu_tab_ == 3 ? "Enter/Click: Toggle  Put .ini in game/cheats/<ID>.ini"
+                                         : "Tab: Switch Tab  Arrows: Move  Click/Enter: Edit"),
         170, 185, 210, 255);
 
     if (backend_kind == 1) d3d11_gpu_.flush_overlay();
@@ -1951,6 +2127,7 @@ std::optional<DisplaySchedule::Time> SdlHost::service_display_tick() {
 void SdlHost::present_frame(const psprecomp::GuestMemory &memory, std::uint32_t fb_addr, std::uint32_t stride,
     std::uint32_t format, std::uint32_t sync) {
     pump_events(true);
+    if (memory_ != nullptr) cheats_.apply(*memory_);
     if (fb_addr == 0u || stride == 0u) {
         last_fb_addr_ = 0u;
         last_fb_was_sync0_ = false;

@@ -93,6 +93,20 @@ std::uint32_t load_image_end(const psprecomp::Elf32Image &elf) {
     return static_cast<std::uint32_t>(end);
 }
 
+std::uint32_t load_data_segment_start(const psprecomp::Elf32Image &elf) {
+    // Second PT_LOAD holds writable .data/.bss; fallback skips typical EBOOT code space.
+    int seen_load = 0;
+    for (std::size_t i = 0; i < elf.segments().size(); ++i) {
+        const auto &segment = elf.segments()[i];
+        if (segment.type != 1u) continue;
+        if (seen_load == 1) {
+            return static_cast<std::uint32_t>(elf.segment_runtime_address(i));
+        }
+        ++seen_load;
+    }
+    return 0x08BD0000u;
+}
+
 std::uint64_t configured_max_dispatches(bool headless) {
     if (const char *env = std::getenv("P2_MAX_DISPATCHES"); env != nullptr && env[0] != '\0') {
         char *end = nullptr;
@@ -189,6 +203,7 @@ int run_bootstrap(const ProfileIdentity &identity, int argc, char **argv) {
         const bool headless = std::getenv("P2_HEADLESS") != nullptr;
         (void)sdl_host().initialize(identity.title, static_cast<double>(identity.sim_hz), runtime.memory(), headless,
             game_dir);
+        sdl_host().configure_cheats(game_dir, identity.disc_id, load_data_segment_start(image));
         if (!headless) {
             discord_presence().start(identity.discord_app_id, identity.title, identity.discord_large_image);
         }
