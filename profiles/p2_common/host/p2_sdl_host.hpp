@@ -17,6 +17,9 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#if defined(P2_ANDROID_APP)
+#include <unordered_map>
+#endif
 
 struct SDL_AudioStream;
 struct SDL_Renderer;
@@ -98,7 +101,11 @@ private:
         std::string discord_app_id;
 
         // Visual, audio, prompts & input enhancements:
-        int gpu_backend{1};    // 0:Software, 1:Direct3D 11, 2:Vulkan, 3:Direct3D 12
+#if defined(P2_ANDROID_APP)
+        int gpu_backend{2};    // Vulkan
+#else
+        int gpu_backend{1};    // Direct3D 11
+#endif
         int internal_scale{3}; // 1..4
         bool hd_textures{true};
         int xbrz_scale{0};     // 0:Off, 2:2xBRZ, 3:3xBRZ, 4:4xBRZ, 5:MMPX 2x, 6:Eagle 2x
@@ -138,6 +145,17 @@ private:
     bool log_display_{false};
     bool skip_auto_save_{false};
     bool script_only_input_{false};
+#if defined(P2_ANDROID_APP)
+    std::unordered_map<std::int64_t, std::uint32_t> touch_fingers_;
+    std::uint32_t touch_pressed_{};
+    bool touch_auto_fade_{true};
+    bool touch_left_handed_{};
+    bool touch_haptics_{};
+    bool mobile_keep_awake_{true};
+    int touch_size_{1};
+    int mobile_pad_action_{};
+    std::chrono::steady_clock::time_point last_touch_activity_{std::chrono::steady_clock::now()};
+#endif
     bool settings_open_{false};
     bool eat_game_input_{false};
     bool pending_gfx_apply_{false};

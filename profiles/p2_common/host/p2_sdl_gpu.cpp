@@ -449,9 +449,14 @@ struct SdlGpuBackend::Impl {
         pi.vertex_input_state.num_vertex_attributes = 3;
         pi.primitive_type = d.topo;
         pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+#if defined(P2_ANDROID_APP)
+        pi.rasterizer_state.enable_depth_clip = true;
+#endif
         pi.rasterizer_state.cull_mode = d.cull;
         pi.rasterizer_state.front_face = d.front_face;
+#if !defined(P2_ANDROID_APP)
         pi.rasterizer_state.enable_depth_clip = false;
+#endif
         pi.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
         pi.depth_stencil_state.enable_depth_test = d.depth_test || d.depth_write;
         pi.depth_stencil_state.enable_depth_write = d.depth_write;
@@ -707,13 +712,32 @@ bool SdlGpuBackend::initialize(SDL_Window *window, const std::string &game_title
 #endif
     const char *driver_name = d3d12 ? "direct3d12" : "vulkan";
     const auto shader_format = d3d12 ? SDL_GPU_SHADERFORMAT_DXIL : SDL_GPU_SHADERFORMAT_SPIRV;
+#if defined(P2_ANDROID_APP)
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, driver_name);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, false);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_INDIRECT_DRAW_FIRST_INSTANCE_BOOLEAN, false);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, false);
+    SDL_GPUDevice *dev = SDL_CreateGPUDeviceWithProperties(props);
+    SDL_DestroyProperties(props);
+#else
     SDL_GPUDevice *dev = SDL_CreateGPUDevice(shader_format, false, driver_name);
+#endif
     if (dev == nullptr) {
         std::cerr << "[" << driver_name << "] SDL_CreateGPUDevice failed: " << SDL_GetError() << '\n';
+#if defined(P2_ANDROID_APP)
+        SDL_LogError(SDL_LOG_CATEGORY_RENDER, "%s SDL_CreateGPUDevice failed: %s", driver_name, SDL_GetError());
+#endif
         return false;
     }
     if (!SDL_ClaimWindowForGPUDevice(dev, window)) {
         std::cerr << "[" << driver_name << "] SDL_ClaimWindowForGPUDevice failed: " << SDL_GetError() << '\n';
+#if defined(P2_ANDROID_APP)
+        SDL_LogError(SDL_LOG_CATEGORY_RENDER, "%s SDL_ClaimWindowForGPUDevice failed: %s", driver_name, SDL_GetError());
+#endif
         SDL_DestroyGPUDevice(dev);
         return false;
     }
@@ -764,6 +788,9 @@ bool SdlGpuBackend::initialize(SDL_Window *window, const std::string &game_title
 
     if (!impl_->ge_vs || !impl_->ge_ps || !impl_->post_vs || !impl_->post_ps || !impl_->ui_vs || !impl_->ui_ps) {
         std::cerr << "[" << driver_name << "] Shader creation failed: " << SDL_GetError() << '\n';
+#if defined(P2_ANDROID_APP)
+        SDL_LogError(SDL_LOG_CATEGORY_RENDER, "%s Shader creation failed: %s", driver_name, SDL_GetError());
+#endif
         shutdown();
         return false;
     }
@@ -783,6 +810,9 @@ bool SdlGpuBackend::initialize(SDL_Window *window, const std::string &game_title
         pi.vertex_input_state = {&vbd, 1, attrs, 2};
         pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
         pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+#if defined(P2_ANDROID_APP)
+        pi.rasterizer_state.enable_depth_clip = true;
+#endif
         pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
         pi.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
         pi.target_info.color_target_descriptions = &ct;
@@ -813,6 +843,9 @@ bool SdlGpuBackend::initialize(SDL_Window *window, const std::string &game_title
         pi.vertex_input_state = {&vbd, 1, attrs, 3};
         pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
         pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+#if defined(P2_ANDROID_APP)
+        pi.rasterizer_state.enable_depth_clip = true;
+#endif
         pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
         pi.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
         pi.target_info.color_target_descriptions = &ct;
@@ -864,6 +897,9 @@ bool SdlGpuBackend::initialize(SDL_Window *window, const std::string &game_title
         !impl_->samp_nearest_wrap || !impl_->samp_nearest_clamp || !impl_->samp_linear_wrap ||
         !impl_->samp_linear_clamp || !impl_->white_tex || !impl_->font_tex || !impl_->edram_tex) {
         std::cerr << "[" << driver_name << "] Renderer resource creation failed: " << SDL_GetError() << '\n';
+#if defined(P2_ANDROID_APP)
+        SDL_LogError(SDL_LOG_CATEGORY_RENDER, "%s Renderer resource creation failed: %s", driver_name, SDL_GetError());
+#endif
         shutdown();
         return false;
     }
