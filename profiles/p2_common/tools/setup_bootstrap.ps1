@@ -6,7 +6,8 @@ param(
     [string]$PythonDecryptInterpreter,
     [string]$WorkRoot = (Join-Path $env:LOCALAPPDATA "Persona2Recompiler"),
     [switch]$BootstrapOnly,
-    [switch]$ForcePortable
+    [switch]$ForcePortable,
+    [switch]$LibraryOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -224,7 +225,7 @@ function Install-Portables([string]$Directory) {
     return $prefix
 }
 
-function Invoke-Setup {
+function Resolve-WindowsToolchain {
     Write-Output "##step|5|Preparing Windows build tools"
     $ucrt = ""
     $cmake = ""
@@ -280,28 +281,42 @@ function Invoke-Setup {
         $delta = Join-Path $managed "xdelta/xdelta3-3.2.2-windows-x86_64/xdelta3.exe"
         Expand-Tool "xdelta" "xdelta.zip" (Join-Path $managed "xdelta") $delta
     }
+    return [pscustomobject]@{
+        Ucrt = $ucrt
+        Cmake = $cmake
+        Ninja = $ninja
+        Sdl = $sdl
+        Dxc = $dxc
+        DecryptArgs = $decrypt
+        Xdelta = $delta
+    }
+}
 
+function Invoke-Setup {
+    $tc = Resolve-WindowsToolchain
     if ($BootstrapOnly) {
-        Write-Output "Tools ready under $ucrt"
+        Write-Output "Tools ready under $($tc.Ucrt)"
         return
     }
     if (-not $Dump) { throw "Select a PSP ISO to build." }
     $arguments = @(
-        (Join-Path $PSScriptRoot "setup_build.py"), "--dump", $Dump, "--work", $work, "--cmake", $cmake,
-        "--ninja", $ninja, "--ucrt", $ucrt, "--sdl", $sdl, "--dxc", $dxc
+        (Join-Path $PSScriptRoot "setup_build.py"), "--dump", $Dump, "--work", $work, "--cmake", $tc.Cmake,
+        "--ninja", $tc.Ninja, "--ucrt", $tc.Ucrt, "--sdl", $tc.Sdl, "--dxc", $tc.Dxc
     )
-    $arguments += $decrypt
+    $arguments += $tc.DecryptArgs
     if ($Saves) { $arguments += @("--saves", $Saves) }
     if ($Patches) { $arguments += @("--patches", $Patches) }
-    if ($delta) { $arguments += @("--xdelta", $delta) }
-    & "$ucrt/bin/python.exe" @arguments
+    if ($tc.Xdelta) { $arguments += @("--xdelta", $tc.Xdelta) }
+    & "$($tc.Ucrt)/bin/python.exe" @arguments
     exit $LASTEXITCODE
 }
 
-New-Item -ItemType Directory -Force $cache, $managed | Out-Null
-try {
-    $setupLock = [IO.File]::Open((Join-Path $work ".setup.lock"), "OpenOrCreate", "ReadWrite", "None")
-} catch [IO.IOException] {
-    throw "A Persona 2 build is already using this build folder."
+if (-not $LibraryOnly) {
+    New-Item -ItemType Directory -Force $cache, $managed | Out-Null
+    try {
+        $setupLock = [IO.File]::Open((Join-Path $work ".setup.lock"), "OpenOrCreate", "ReadWrite", "None")
+    } catch [IO.IOException] {
+        throw "A Persona 2 build is already using this build folder."
+    }
+    try { Invoke-Setup } finally { $setupLock.Dispose() }
 }
-try { Invoke-Setup } finally { $setupLock.Dispose() }

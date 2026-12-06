@@ -1,13 +1,13 @@
-<h1 align="center">Persona 2 on Windows</h1>
+<h1 align="center">Persona 2 on Windows &amp; Android</h1>
 
 <p align="center">
   <img src="docs/images/p2is_cover.jpg" alt="Persona 2: Innocent Sin cover" width="230" />
   <img src="docs/images/p2ep_cover.jpg" alt="Persona 2: Eternal Punishment cover" width="230" />
 </p>
 
-Return to Sumaru City in **Persona 2: Innocent Sin** and **Persona 2: Eternal Punishment**. Build both PSP titles as native Windows games from your own disc dumps, bring your saves, and choose which patches to play with.
+Return to Sumaru City in **Persona 2: Innocent Sin** and **Persona 2: Eternal Punishment**. Build both PSP titles as native Windows or Android games from your own disc dumps, bring your saves, and choose which patches to play with.
 
-**[Download the v1.2 Windows prerelease](https://github.com/Saumayd/Persona2-PSP-Recomp/releases/tag/v1.2)** · [Setup guide](profiles/p2_common/WINDOWS_SETUP.md) · [Upgrade the first Innocent Sin ZIP](profiles/p2_common/UPGRADE_FIRST_WINDOWS_BUILD.md)
+**[Download the v1.2 Windows & Android prerelease](https://github.com/Saumayd/Persona2-PSP-Recomp/releases/tag/v1.2)** · [Windows setup](profiles/p2_common/WINDOWS_SETUP.md) · [Android setup](profiles/p2_common/packaging/android/ANDROID_SETUP.md) · [Upgrade the first Innocent Sin ZIP](profiles/p2_common/UPGRADE_FIRST_WINDOWS_BUILD.md)
 
 [Quick start](#quick-start) · [Supported discs](#supported-discs-and-optional-add-ons) · [Graphics](#graphics-and-controls) · [Saves](#saves-and-upgrades) · [Troubleshooting](#troubleshooting)
 

@@ -83,6 +83,10 @@ jobs:
 
           Compress-Archive -Path $stage -DestinationPath "$pkgName.zip" -CompressionLevel Optimal -Force
 
+          & profiles/p2_common/packaging/android/package_android_setup.ps1 `
+            -InspectorBuild out/recompiler-win `
+            -Output "Persona2-PSP-Android-Recompiler-$tag-win64.zip"
+
           $notes = "profiles\p2_common\releases\$tag.md"
           if (Test-Path -LiteralPath $notes) {
             Copy-Item -LiteralPath $notes -Destination "release_stage\release-notes.md"
@@ -99,4 +103,5 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             Persona2-PSP-Recompiler-${{ github.ref_name }}-win64.zip
+            Persona2-PSP-Android-Recompiler-${{ github.ref_name }}-win64.zip
             out/recompiler-win/bin/Persona2Recompiler.exe

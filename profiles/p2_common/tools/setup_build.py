@@ -252,11 +252,10 @@ def install_visuals(args, options: set[str], game: Path) -> None:
             p2_mods.install_mod(mod, game, variant)
 
 
-def build_game(args, profile: str, install: Path, game: Path) -> Path:
+def generate_game(args, install: Path, game: Path) -> Path:
     env = dict(os.environ)
     env["PATH"] = str(args.ucrt / "bin") + os.pathsep + env["PATH"]
     generated = install / "generated"
-    build = install / "build"
     tool_dir = args.work / "Compiler"
     common = ["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_MAKE_PROGRAM={args.ninja.as_posix()}",
               f"-DCMAKE_C_COMPILER={(args.ucrt / 'bin/gcc.exe').as_posix()}",
@@ -283,6 +282,20 @@ def build_game(args, profile: str, install: Path, game: Path) -> Path:
                 shutil.rmtree(generated)
             (candidate / "inputs.txt").write_text(token, encoding="ascii")
             candidate.rename(generated)
+    return generated
+
+
+def build_game(args, profile: str, install: Path, game: Path) -> Path:
+    env = dict(os.environ)
+    env["PATH"] = str(args.ucrt / "bin") + os.pathsep + env["PATH"]
+    generated = generate_game(args, install, game)
+    build = install / "build"
+    common = ["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_MAKE_PROGRAM={args.ninja.as_posix()}",
+              f"-DCMAKE_C_COMPILER={(args.ucrt / 'bin/gcc.exe').as_posix()}",
+              f"-DCMAKE_CXX_COMPILER={(args.ucrt / 'bin/g++.exe').as_posix()}",
+              "-DPSPRECOMP_BUILD_RECOMPILER_GUI=OFF", "-DPSPRECOMP_BUILD_TESTS=OFF",
+              "-DPSPRECOMP_BUILD_PROFILE_TESTS=OFF"]
+    configure = [args.cmake, "-S", SOURCE, "-B"]
     progress(66, "Building the Windows game. The first build can take several minutes.")
     run([*configure, build, *common, f"-DPSPRECOMP_PROFILE={profile}",
          f"-D{profile.upper()}_GENERATED_DIR={generated.as_posix()}",
