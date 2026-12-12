@@ -1,5 +1,6 @@
 #include "p2_hle.hpp"
 #include "p2_binary_io.hpp"
+#include "p2_display_schedule.hpp"
 #include "p2_sdl_host.hpp"
 
 #include "psprecomp/common.hpp"
@@ -54,8 +55,8 @@ struct MediaState {
     std::uint32_t ctrl_cycle{};
     std::uint32_t ctrl_mode{};
     std::uint64_t last_ctrl_vblank{UINT64_MAX};
-    std::uint64_t last_vcount_vblank{UINT64_MAX};
-    std::uint32_t vcount_polls_in_vblank{};
+    DisplayPollGuard vcount;
+    DisplayPollGuard is_vblank;
     std::map<std::int32_t, GeCallback> ge_callbacks;
     std::int32_t next_ge_callback{1};
     std::map<std::uint32_t, GeList> ge_lists;
@@ -132,12 +133,7 @@ void register_media(HleRegistrar &hle) {
     });
     hle.bind("sceDisplay", 0x9C6EAAD7u, "sceDisplayGetVcount", [](Runtime &rt, AllegrexContext &ctx) {
         const std::uint64_t vb = kernel().vblank_count();
-        if (media().last_vcount_vblank != vb) {
-            media().last_vcount_vblank = vb;
-            media().vcount_polls_in_vblank = 0u;
-        }
-        if (++media().vcount_polls_in_vblank >= 3u) {
-            media().vcount_polls_in_vblank = 0u;
+        if (media().vcount.should_yield(vb, kernel().current_uid(), ctx.gpr[31])) {
             (void)sdl_host().poll_input();
             if (sdl_host().quit_requested()) rt.stop("window closed");
             WaitState wait{};
@@ -157,12 +153,7 @@ void register_media(HleRegistrar &hle) {
         [](Runtime &rt, AllegrexContext &ctx) { block_vblank(rt, ctx, true); });
     hle.bind("sceDisplay", 0x4D4E10ECu, "sceDisplayIsVblank", [](Runtime &rt, AllegrexContext &ctx) {
         const std::uint64_t vb = kernel().vblank_count();
-        if (media().last_vcount_vblank != vb) {
-            media().last_vcount_vblank = vb;
-            media().vcount_polls_in_vblank = 0u;
-        }
-        if (++media().vcount_polls_in_vblank >= 3u) {
-            media().vcount_polls_in_vblank = 0u;
+        if (media().is_vblank.should_yield(vb, kernel().current_uid(), ctx.gpr[31])) {
             (void)sdl_host().poll_input();
             if (sdl_host().quit_requested()) rt.stop("window closed");
             WaitState wait{};
@@ -401,8 +392,9 @@ void serialize_media_state(BinaryWriter &out) {
     out.write_pod(m.ctrl_cycle);
     out.write_pod(m.ctrl_mode);
     out.write_pod(m.last_ctrl_vblank);
-    out.write_pod(m.last_vcount_vblank);
-    out.write_pod(m.vcount_polls_in_vblank);
+    // Preserve the original save layout. Consecutive poll detection restarts on load.
+    out.write_pod(m.vcount.vblank);
+    out.write_pod(m.vcount.total);
     out.write_pod<std::uint32_t>(static_cast<std::uint32_t>(m.ge_callbacks.size()));
     for (const auto &[id, cb] : m.ge_callbacks) {
         out.write_pod(id);
@@ -421,8 +413,8 @@ void serialize_media_state(BinaryWriter &out) {
 bool deserialize_media_state(BinaryReader &in) {
     MediaState restored{};
     if (!in.read_pod(restored.display) || !in.read_pod(restored.ctrl_cycle) || !in.read_pod(restored.ctrl_mode) ||
-        !in.read_pod(restored.last_ctrl_vblank) || !in.read_pod(restored.last_vcount_vblank) ||
-        !in.read_pod(restored.vcount_polls_in_vblank)) {
+        !in.read_pod(restored.last_ctrl_vblank) || !in.read_pod(restored.vcount.vblank) ||
+        !in.read_pod(restored.vcount.total)) {
         return false;
     }
     std::uint32_t cb_count = 0u;

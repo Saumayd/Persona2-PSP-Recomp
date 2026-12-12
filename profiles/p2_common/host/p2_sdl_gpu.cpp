@@ -313,6 +313,15 @@ struct SdlGpuBackend::Impl {
     float ui_logical_h{278.0f};
     std::uint64_t draw_serial{};
 
+    void submit_draws_using(SDL_GPUTexture *texture) {
+        // SDL only retains a GPU texture after its draw has been recorded.
+        // The guest queue still holds raw handles until then.
+        if (texture != nullptr && std::any_of(queued_draws.begin(), queued_draws.end(),
+                [texture](const QueuedGeDraw &draw) { return draw.tex == texture; })) {
+            flush_queued_ge_draws();
+        }
+    }
+
     bool update_rgba_texture(SDL_GPUTexture *tex, const void *rgba, int w, int h) {
         if (tex == nullptr || rgba == nullptr || w <= 0 || h <= 0) return false;
         const std::uint32_t byte_len = static_cast<std::uint32_t>(w) * static_cast<std::uint32_t>(h) * 4u;
@@ -374,7 +383,14 @@ struct SdlGpuBackend::Impl {
         auto &rt = targets[norm];
         if (rt.color != nullptr && rt.w == req_w && rt.h == req_h) return &rt;
 
-        if (rt.color != nullptr) SDL_ReleaseGPUTexture(dev, rt.color);
+        if (rt.color != nullptr) {
+            flush_queued_ge_draws();
+            if (active_scene_tex == rt.color) {
+                active_scene_tex = nullptr;
+                have_prev_scene = false;
+            }
+            SDL_ReleaseGPUTexture(dev, rt.color);
+        }
         if (rt.depth != nullptr) SDL_ReleaseGPUTexture(dev, rt.depth);
         rt = VkRenderTarget{};
 
@@ -509,6 +525,7 @@ struct SdlGpuBackend::Impl {
                 return &dit->second;
             }
             if (!decode_texture(memory, tex, raw_rgba) || raw_rgba.empty()) return nullptr;
+            if (dit != dynamic_textures.end()) submit_draws_using(dit->second.tex);
             if (dit != dynamic_textures.end() && dit->second.tex != nullptr &&
                 dit->second.gpu_w == static_cast<int>(tex.width) && dit->second.gpu_h == static_cast<int>(tex.height)) {
                 if (update_rgba_texture(dit->second.tex, raw_rgba.data(), tex.width, tex.height)) {
@@ -561,6 +578,7 @@ struct SdlGpuBackend::Impl {
             auto oldest = std::min_element(textures.begin(), textures.end(),
                 [](const auto &a, const auto &b) { return a.second.last_used < b.second.last_used; });
             if (oldest != textures.end()) {
+                submit_draws_using(oldest->second.tex);
                 if (oldest->second.tex != nullptr) SDL_ReleaseGPUTexture(dev, oldest->second.tex);
                 textures.erase(oldest);
             }
@@ -1003,6 +1021,7 @@ void SdlGpuBackend::update_settings(const HwGpuSettings &settings) {
     tex_pack_.set_enabled(settings_.hd_textures);
     if (active()) {
         if (tex_dirty) {
+            impl_->flush_queued_ge_draws();
             SDL_WaitForGPUIdle(impl_->dev);
             impl_->destroy_textures();
         }
@@ -1196,12 +1215,11 @@ void SdlGpuBackend::apply_draw(const psprecomp::GuestMemory &memory, const DrawC
 #endif
 }
 
-void SdlGpuBackend::begin_display_frame(const psprecomp::GuestMemory &memory, std::uint32_t fb_addr,
-    std::uint32_t stride, std::uint32_t format, const std::uint32_t *fallback_rgba) {
+void SdlGpuBackend::begin_display_frame(std::uint32_t fb_addr,
+    const std::function<const std::uint32_t*()> &fallback) {
 #if !defined(P2_HAS_SDL3) || !defined(P2_HAS_VULKAN_GPU)
-    (void)memory; (void)fb_addr; (void)stride; (void)format; (void)fallback_rgba;
+    (void)fb_addr; (void)fallback;
 #else
-    (void)memory; (void)stride; (void)format;
     if (!active()) return;
 
     if (impl_->active_scene_tex != nullptr && impl_->active_scene_w > 0 && impl_->active_scene_h > 0) {
@@ -1244,8 +1262,8 @@ void SdlGpuBackend::begin_display_frame(const psprecomp::GuestMemory &memory, st
         impl_->active_scene_tex = it->second.color;
         impl_->active_scene_w = it->second.w;
         impl_->active_scene_h = it->second.h;
-    } else if (fallback_rgba != nullptr && impl_->edram_tex != nullptr) {
-        (void)impl_->update_rgba_texture(impl_->edram_tex, fallback_rgba, static_cast<int>(kNativeW), static_cast<int>(kNativeH));
+    } else if (impl_->edram_tex != nullptr) {
+        (void)impl_->update_rgba_texture(impl_->edram_tex, fallback(), static_cast<int>(kNativeW), static_cast<int>(kNativeH));
         impl_->active_scene_tex = impl_->edram_tex;
         impl_->active_scene_w = static_cast<int>(kNativeW);
         impl_->active_scene_h = static_cast<int>(kNativeH);
@@ -1517,9 +1535,9 @@ bool SdlGpuBackend::uses_blocking_vsync() const noexcept {
 #endif
 }
 
-bool SdlGpuBackend::present(bool allow_vsync) {
+bool SdlGpuBackend::present(bool allow_vsync, bool nonblocking) {
 #if !defined(P2_HAS_SDL3) || !defined(P2_HAS_VULKAN_GPU)
-    (void)allow_vsync;
+    (void)allow_vsync; (void)nonblocking;
     return false;
 #else
     if (!active() || impl_->frame_cmd == nullptr) return false;
@@ -1530,7 +1548,8 @@ bool SdlGpuBackend::present(bool allow_vsync) {
     }
     SDL_GPUTexture *swap_tex = nullptr;
     Uint32 sw = 0, sh = 0;
-    if (SDL_WaitAndAcquireGPUSwapchainTexture(impl_->frame_cmd, impl_->window, &swap_tex, &sw, &sh) &&
+    const auto acquire = nonblocking ? SDL_AcquireGPUSwapchainTexture : SDL_WaitAndAcquireGPUSwapchainTexture;
+    if (acquire(impl_->frame_cmd, impl_->window, &swap_tex, &sw, &sh) &&
         swap_tex != nullptr && impl_->present_offscreen != nullptr) {
         SDL_GPUBlitInfo bi{};
         bi.source.texture = impl_->present_offscreen;

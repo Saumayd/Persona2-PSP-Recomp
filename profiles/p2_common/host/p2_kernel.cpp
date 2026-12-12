@@ -1,3 +1,4 @@
+#include "p2_frame_timing.hpp"
 #include "p2_kernel.hpp"
 #include "p2_binary_io.hpp"
 
@@ -465,6 +466,7 @@ void Kernel::advance_clock(std::uint64_t target_us) {
     if (target_us <= now_us_) return;
     const std::uint64_t step_us = target_us - now_us_;
     now_us_ = target_us;
+    const FrameTiming timing(TimingPhase::Pacing);
     if (pace_to_real_time()) return;
     const bool host_wait = std::any_of(threads_.begin(), threads_.end(), [](const auto &entry) {
         return entry.second->status == ThreadStatus::Waiting && entry.second->wait.type == WaitType::Host;

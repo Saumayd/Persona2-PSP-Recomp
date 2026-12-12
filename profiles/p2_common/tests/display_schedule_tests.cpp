@@ -32,5 +32,15 @@ int main() {
         if (schedule.take_due(late, period) != late) return 9;
     }
 
-    std::cout << "Display scheduling passed at 30, 60 and 120 Hz.\n";
+    p2_psp::DisplayPollGuard polls;
+    // Separate readers, even at the same address, must not delay one another.
+    if (polls.should_yield(1, 1, 12) || polls.should_yield(1, 2, 12) ||
+        polls.should_yield(1, 2, 16) || polls.should_yield(1, 2, 16)) return 10;
+    if (polls.should_yield(2, 2, 16) || polls.should_yield(2, 2, 16)) return 11;
+    if (!polls.should_yield(2, 2, 16) || polls.should_yield(2, 2, 16)) return 12;
+    for (unsigned i = 0; i < 64; ++i) {
+        if (polls.should_yield(3, 2, i % 2) != (i == 63)) return 13;
+    }
+
+    std::cout << "Display scheduling and guest polling passed.\n";
 }

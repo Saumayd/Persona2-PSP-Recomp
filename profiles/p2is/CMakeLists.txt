@@ -6,6 +6,10 @@ if(ANDROID)
     option(P2IS_ANDROID_HOT_CODE_OPT
         "Optimize known Innocent Sin hot units when using the Android quick build" ON)
 endif()
+if(WIN32 AND NOT MSVC)
+    option(P2IS_WINDOWS_HOT_CODE_OPT
+        "Optimize frequently executed Innocent Sin units in Windows quick builds" ON)
+endif()
 file(GLOB P2IS_GENERATED CONFIGURE_DEPENDS "${P2IS_GENERATED_DIR}/*.cpp")
 if(P2IS_GENERATED)
     list(LENGTH P2IS_GENERATED P2IS_GENERATED_COUNT)
@@ -20,14 +24,23 @@ if(P2IS_GENERATED)
         set(P2IS_GENERATED_OPTIONS "-O${PSPRECOMP_GENERATED_OPT_LEVEL};-g0")
     endif()
     set_source_files_properties(${P2IS_GENERATED} PROPERTIES COMPILE_OPTIONS "${P2IS_GENERATED_OPTIONS}")
-    if(NOT MSVC AND (NOT PSPRECOMP_GENERATED_OPT_LEVEL STREQUAL "0" OR
-       (ANDROID AND P2_ANDROID_APP AND P2IS_ANDROID_HOT_CODE_OPT)))
+    set(_p2is_hot_units "")
+    if(WIN32 AND NOT MSVC AND PSPRECOMP_GENERATED_OPT_LEVEL STREQUAL "0" AND P2IS_WINDOWS_HOT_CODE_OPT)
+        # Profiled in the first story scene and at Seven Sisters High on the US build.
+        # These units dominate guest time even when the renderer is idle.
+        set(_p2is_hot_units
+            0001 0002 0003 0024 0049 0050 0051 0057 0094 0095 0097
+            0102 0103 0105 0136 0142 0202 0203 0207 0209 0210 0212)
+    elseif(NOT MSVC AND (NOT PSPRECOMP_GENERATED_OPT_LEVEL STREQUAL "0" OR
+           (ANDROID AND P2_ANDROID_APP AND P2IS_ANDROID_HOT_CODE_OPT)))
         set(_p2is_hot_units
             0000 0001 0002 0003 0004 0005 0006 0007 0008 0009 0010 0011
             0018 0024 0049 0050 0051 0106 0108 0136 0139 0142 0202 0207 0209 0210)
         if(ANDROID AND P2_ANDROID_APP)
             list(APPEND _p2is_hot_units 0212)
         endif()
+    endif()
+    if(_p2is_hot_units)
         foreach(_hot_unit IN LISTS _p2is_hot_units)
             set(_hot_file "${P2IS_GENERATED_DIR}/generated_unit_${_hot_unit}.cpp")
             if(EXISTS "${_hot_file}")

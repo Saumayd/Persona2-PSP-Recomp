@@ -1,3 +1,4 @@
+#include "p2_frame_timing.hpp"
 #include "p2_bootstrap.hpp"
 #include "p2_discord_rpc.hpp"
 #include "p2_hle.hpp"
@@ -295,7 +296,11 @@ int run_bootstrap(const ProfileIdentity &identity, int argc, char **argv) {
         SDL_Log("Persona 2 %s: starting compiled PSP code", identity.id.c_str());
 #endif
 
-        runtime.run(image.runtime_entry(), configured_max_dispatches(!sdl_host().active()));
+        {
+            const FrameTiming timing(TimingPhase::Guest);
+            runtime.run(image.runtime_entry(), configured_max_dispatches(!sdl_host().active()));
+        }
+        FrameTiming::report(headless, true);
         psprecomp::set_runtime_post_dispatch_hook(nullptr);
         sdl_host().shutdown();
         if (!runtime.stop_reason().empty()) {

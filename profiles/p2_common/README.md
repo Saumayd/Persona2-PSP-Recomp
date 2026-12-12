@@ -83,4 +83,8 @@ The host latches guest frames and presents them on a separate 30, 60 or 120 Hz s
 
 `p2_display_schedule_tests` exercises the scheduler with a synthetic clock. For a local smoke test on either title, `P2_AUTO_INPUT` accepts one-shot host actions `f1`, `settings-up`, `settings-down`, `settings-left`, `settings-right`, `settings-tab`, and `settings-close` alongside PSP button ranges. `P2_SCRIPT_ONLY_INPUT=1` keeps the test from accepting physical input. `P2_LOG_DISPLAY=1` logs the active renderer, guest frame count, attempted and successful presents, and sample duration. Use `P2_MAX_FRAMES` to bound the run, `P2_NO_CONFIG_SAVE=1` to suppress settings writes, and `P2_DUMP_FRAME_AT` with `P2_DUMP_FRAME` to capture a single frame outside the timed interval.
 
+Use `P2_LOG_FRAME_TIMING=1` to diagnose stutter. Each `[guest-frame]` line records a new game frame, the virtual vblank count and the elapsed microseconds since the preceding game frame. The first interval is zero. Each `[frame-timing]` summary separates guest execution, pacing, rendering and presentation. To measure game FPS, divide the change in the cumulative guest frame counter by elapsed seconds. Display FPS can include repeated or interpolated frames. Compare the same scene and graphics settings after loading has finished.
+
+Windows MinGW quick builds of Innocent Sin (`PSPRECOMP_GENERATED_OPT_LEVEL=0`) optimize the generated code most active during the opening story scene and school exploration. This increases build time. Set `-DP2IS_WINDOWS_HOT_CODE_OPT=OFF` for an unoptimized diagnostic build.
+
 On an incremental MinGW build with the runtime DLLs already staged, `-DP2_COPY_WINDOWS_RUNTIME_DEPS=OFF` skips the transitive DLL rescan. The default still stages dependencies for a fresh build.
