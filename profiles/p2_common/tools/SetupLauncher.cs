@@ -135,6 +135,7 @@ internal sealed class SetupLauncher : Form
         form.Controls.Add(decryptor);
         form.Controls.Add(new Label { Text = "Optional patches", AutoSize = true, Font = new Font(Font, FontStyle.Bold) });
         var choices = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 104, BackColor = PanelColor, Padding = new Padding(8), AutoScroll = true };
+        AddPatch(choices, "french", "French translation (beta)", "ULES01557");
         AddPatch(choices, "undub", "Japanese voices (undub)", "ULUS10584");
         AddPatch(choices, "theatre", "Climax Theatre", "ULUS10584|ULES01557");
         AddPatch(choices, "is-hd", "HD interface", "ULUS10584");
@@ -260,6 +261,15 @@ internal sealed class SetupLauncher : Form
     private void AddPatch(FlowLayoutPanel panel, string key, string label, string supported)
     {
         var patch = new CheckBox { Name = key, Text = label, Tag = supported, Width = 222, Height = 28, Margin = new Padding(3, 0, 3, 0) };
+        if (key == "french" || key == "theatre")
+        {
+            patch.CheckedChanged += delegate {
+                if (!patch.Checked) return;
+                string conflicting = key == "french" ? "theatre" : "french";
+                foreach (CheckBox other in patches)
+                    if (other.Name == conflicting) other.Checked = false;
+            };
+        }
         patches.Add(patch);
         panel.Controls.Add(patch);
     }

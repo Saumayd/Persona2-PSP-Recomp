@@ -116,6 +116,29 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(old.read_bytes(), b"old")
 
     @unittest.skipUnless(os.getenv("P2_TEST_XDELTA3") or shutil.which("xdelta3"), "xdelta3 is unavailable")
+    def test_french_setup_stages_translated_disc_without_mutating_source(self):
+        from types import SimpleNamespace
+        import setup_build as setup
+
+        xdelta3 = os.getenv("P2_TEST_XDELTA3") or shutil.which("xdelta3")
+        base, translated = self.root / "base.iso", self.root / "translated.iso"
+        make_iso(base, "ULES-01557", b"original")
+        make_iso(translated, "ULES-01557", b"translated")
+        cache = self.root / "Downloads"
+        cache.mkdir()
+        delta = cache / "P2IS_FR_Beta_v.0.3.4.xdelta"
+        subprocess.run([xdelta3, "-e", "-s", str(base), str(translated), str(delta)], check=True)
+        original = prep.sha256_file(base)
+        args = SimpleNamespace(work=self.root, dump=base, xdelta=xdelta3,
+                               pspdecrypt=None, python_decrypt_script=None)
+        game = self.root / "game"
+        with patch.dict(setup.SOURCES, {"is_french": {"sha256": prep.sha256_file(delta)}}):
+            setup.prepare_game(args, "p2is", {"french"}, game, original, None)
+        self.assertEqual((game / "disc.iso").read_bytes(), translated.read_bytes())
+        self.assertEqual(prep.sha256_file(base), original)
+        self.assertTrue((game / "EBOOT.ELF").read_bytes().startswith(b"\x7fELF"))
+
+    @unittest.skipUnless(os.getenv("P2_TEST_XDELTA3") or shutil.which("xdelta3"), "xdelta3 is unavailable")
     def test_full_undub_setup_uses_patched_iso(self):
         xdelta3 = os.getenv("P2_TEST_XDELTA3") or shutil.which("xdelta3")
         base, modified, delta = (self.root / n for n in ("base.iso", "modified.iso", "undub.xdelta"))
