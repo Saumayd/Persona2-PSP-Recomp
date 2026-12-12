@@ -21,6 +21,19 @@ void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(message);
 }
 
+void test_psp_file_hash_uses_zero_padding() {
+    std::vector<std::uint8_t> ciphertext(32u, 0xA5u);
+    const saves::Block key{0x23u};
+    std::fill(ciphertext.begin() + 24, ciphertext.end(), 0u);
+    const auto expected = saves::data_file_hash(ciphertext, saves::CryptMode::Mode5, &key);
+    ciphertext.resize(24u);
+    require(saves::data_file_hash(ciphertext, saves::CryptMode::Mode5, &key) == expected,
+        "authenticate the stored unaligned PSP ciphertext with zero padding");
+    ciphertext.back() ^= 1u;
+    require(saves::data_file_hash(ciphertext, saves::CryptMode::Mode5, &key) != expected,
+        "reject modified ciphertext");
+}
+
 void test_load(const fs::path &stick, const std::string &game, const std::string &file) {
     psprecomp::Runtime runtime;
     HleRegistrar hle(runtime);

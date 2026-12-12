@@ -5,6 +5,7 @@
 #include "psprecomp/guest_memory.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -41,8 +42,8 @@ public:
     void apply_draw(const psprecomp::GuestMemory &memory, const DrawCall &call);
     void apply_transfer(const psprecomp::GuestMemory &memory, const BlockTransfer &transfer);
 
-    void begin_display_frame(const psprecomp::GuestMemory &memory, std::uint32_t fb_addr, std::uint32_t stride,
-        std::uint32_t format, const std::uint32_t *fallback_rgba);
+    void begin_display_frame(std::uint32_t fb_addr,
+        const std::function<const std::uint32_t*()> &fallback);
     void render_scene_pass(float interp_t, int frame_gen_mode);
 
     void begin_overlay(float ui_scale, float logical_w, float logical_h);
@@ -50,7 +51,7 @@ public:
     void stroke_rect(float x, float y, float w, float h, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a);
     void draw_text(float x, float y, const char *text, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a);
     void flush_overlay();
-    bool present(bool allow_vsync = true);
+    bool present(bool allow_vsync = true, bool nonblocking = false);
     void end_overlay_and_present();
 
     bool capture_backbuffer_rgba(std::vector<std::uint32_t> &out_rgba, int &out_w, int &out_h);

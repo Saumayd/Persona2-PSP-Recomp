@@ -83,6 +83,15 @@ endfunction()
 option(P2_REQUIRE_DESKTOP_MEDIA "Require SDL3, FFmpeg and Vulkan shader tools for a playable desktop build" OFF)
 
 function(p2_configure_host_target target_name)
+    if(MINGW AND CMAKE_RC_COMPILER MATCHES "windres(\\.exe)?$" AND CMAKE_RC_COMPILER MATCHES " ")
+        # windres passes the absolute GCC path through cmd.exe, which strips
+        # its quotes when the command also has quoted includes. Setup puts
+        # the bundled bin directory first on PATH. Keep windres' default flags.
+        set(CMAKE_RC_FLAGS
+            "${CMAKE_RC_FLAGS} --preprocessor=gcc --preprocessor-arg=-E --preprocessor-arg=-xc --preprocessor-arg=-DRC_INVOKED"
+            PARENT_SCOPE)
+    endif()
+
     target_sources(${target_name} PRIVATE
         "${P2_COMMON_HOST_DIR}/p2_bootstrap.cpp"
         "${P2_COMMON_HOST_DIR}/p2_cheats.cpp"

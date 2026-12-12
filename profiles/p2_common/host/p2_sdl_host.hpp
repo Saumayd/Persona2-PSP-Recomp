@@ -74,8 +74,8 @@ private:
     void apply_auto_input(PadSnapshot &snap) const;
     void record_display_frame(bool submitted);
     bool render_and_present_pixels(const std::uint32_t *src_rgba);
-    bool render_and_present_hw(float interp_t, int frame_gen_mode, bool allow_vsync = true);
-    void emit_display_frame(float interpolation, bool allow_vsync);
+    bool render_and_present_hw(float interp_t, int frame_gen_mode, bool allow_vsync, bool scheduled);
+    void emit_display_frame(float interpolation, bool allow_vsync, bool scheduled);
     std::optional<DisplaySchedule::Time> service_display_tick();
     void recreate_window_for_backend();
     void apply_window_icon() const;
@@ -214,6 +214,8 @@ private:
     std::uint64_t presented_frames_{};
     bool dumped_non_black_{false};
     std::uint32_t last_fb_addr_{};
+    std::uint32_t last_fb_stride_{};
+    std::uint32_t last_fb_format_{};
     bool last_fb_was_sync0_{false};
     std::uint32_t black_frame_streak_{0u};
 

@@ -1,3 +1,4 @@
+#include "p2_frame_timing.hpp"
 #include "p2_sdl_host.hpp"
 #include "p2_discord_rpc.hpp"
 #include "p2_hle.hpp"
@@ -674,6 +675,7 @@ void SdlHost::install_gpu_sinks() {
     if (active_backend_ == 1 && d3d11_gpu_.active()) {
         gpu_.set_rasterize(false);
         gpu_.ge().set_draw_sink([this](const gpu::DrawCall &call) {
+            const FrameTiming timing(TimingPhase::Render);
             if (memory_ != nullptr) d3d11_gpu_.apply_draw(*memory_, call);
         });
         gpu_.ge().set_transfer_sink([this](const gpu::BlockTransfer &transfer) {
@@ -685,6 +687,7 @@ void SdlHost::install_gpu_sinks() {
     } else if (active_backend_ >= 2 && sdl_gpu_.active()) {
         gpu_.set_rasterize(false);
         gpu_.ge().set_draw_sink([this](const gpu::DrawCall &call) {
+            const FrameTiming timing(TimingPhase::Render);
             if (memory_ != nullptr) sdl_gpu_.apply_draw(*memory_, call);
         });
         gpu_.ge().set_transfer_sink([this](const gpu::BlockTransfer &transfer) {
@@ -768,6 +771,9 @@ void SdlHost::ensure_active_gpu_backend() {
 
     const bool switching_live = backend_initialized_ && (active_backend_ != target_backend);
     if (switching_live) {
+        if (active_backend_ != 0 && memory_ != nullptr && last_fb_addr_ != 0u) {
+            gpu_.extract_framebuffer_rgba(*memory_, last_fb_addr_, last_fb_stride_, last_fb_format_, frame_rgba_);
+        }
         if (d3d11_gpu_.active()) d3d11_gpu_.shutdown();
         if (sdl_gpu_.active()) sdl_gpu_.shutdown();
         teardown_sw();
@@ -833,9 +839,9 @@ void SdlHost::ensure_active_gpu_backend() {
     if (switching_live && memory_ != nullptr && !frame_rgba_.empty()) {
         // These pixels have already been unpacked to tightly packed native RGBA.
         if (active_backend_ >= 2) {
-            sdl_gpu_.begin_display_frame(*memory_, 0u, kPspWidth, 3u, frame_rgba_.data());
+            sdl_gpu_.begin_display_frame(0u, [this]() { return frame_rgba_.data(); });
         } else if (active_backend_ == 1) {
-            d3d11_gpu_.begin_display_frame(*memory_, 0u, kPspWidth, 3u, frame_rgba_.data());
+            d3d11_gpu_.begin_display_frame(0u, [this]() { return frame_rgba_.data(); });
         } else {
             latched_frame_rgba_ = frame_rgba_;
         }
@@ -1015,12 +1021,13 @@ void SdlHost::service_top_level_step(psprecomp::Runtime &rt) {
         current_display_mode(fb_addr, stride, format);
         if (fb_addr != 0u && stride != 0u) {
             gpu_.extract_framebuffer_rgba(rt.memory(), fb_addr, stride, format, frame_rgba_);
-            if (active_backend_ >= 2) sdl_gpu_.begin_display_frame(rt.memory(), fb_addr, stride, format, frame_rgba_.data());
-            else if (active_backend_ == 1) d3d11_gpu_.begin_display_frame(rt.memory(), fb_addr, stride, format, frame_rgba_.data());
+            if (active_backend_ >= 2) sdl_gpu_.begin_display_frame(fb_addr, [this]() { return frame_rgba_.data(); });
+            else if (active_backend_ == 1) d3d11_gpu_.begin_display_frame(fb_addr, [this]() { return frame_rgba_.data(); });
             else latched_frame_rgba_ = frame_rgba_;
             have_prev_frame_ = false;
             have_latched_scene_ = true;
         }
+        if (log_display_) std::cout << "[savestate] resumed " << kind_label << std::endl;
         restored_from_state_ = true;
         restored_vblank_base_ = info.vblank_count;
         last_autosave_time_ = std::chrono::steady_clock::now();
@@ -1144,6 +1151,7 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
             if (mask != 0u) auto_inputs_.push_back({s, e, mask});
 #if defined(P2_HAS_SDL3)
             if (btn == "f1") auto_host_keys_.push_back({s, SDLK_F1});
+            else if (btn == "f9") auto_host_keys_.push_back({s, SDLK_F9});
             else if (btn == "settings-up") auto_host_keys_.push_back({s, SDLK_UP});
             else if (btn == "settings-down") auto_host_keys_.push_back({s, SDLK_DOWN});
             else if (btn == "settings-left") auto_host_keys_.push_back({s, SDLK_LEFT});
@@ -2247,6 +2255,7 @@ PadSnapshot SdlHost::poll_input() {
     pump_events(false);
     PadSnapshot snap = last_pad_;
     apply_auto_input(snap);
+    if (script_only_input_ && snap.buttons != 0u) seen_game_input_ = true;
     return snap;
 }
 
@@ -2886,21 +2895,24 @@ bool SdlHost::render_and_present_pixels(const std::uint32_t *src_rgba) {
     SDL_RenderClear(renderer_);
     SDL_RenderTexture(renderer_, present_tex, src_ptr, &dst);
     render_overlay(0);
+    const FrameTiming timing(TimingPhase::Present);
     return SDL_RenderPresent(renderer_);
 #endif
 }
 
-bool SdlHost::render_and_present_hw(float interp_t, int frame_gen_mode, bool allow_vsync) {
+bool SdlHost::render_and_present_hw(float interp_t, int frame_gen_mode, bool allow_vsync, bool scheduled) {
     if (active_backend_ >= 2) {
         sdl_gpu_.render_scene_pass(interp_t, frame_gen_mode);
         render_overlay(2);
         maybe_dump_hw_frame();
-        return sdl_gpu_.present(allow_vsync);
+        const FrameTiming timing(TimingPhase::Present);
+        return sdl_gpu_.present(allow_vsync, scheduled);
     }
     d3d11_gpu_.render_scene_pass(interp_t, frame_gen_mode);
     render_overlay(1);
     maybe_dump_hw_frame();
-    return d3d11_gpu_.present(allow_vsync);
+    const FrameTiming timing(TimingPhase::Present);
+    return d3d11_gpu_.present(allow_vsync, scheduled);
 }
 
 void SdlHost::record_display_frame(bool submitted) {
@@ -2929,9 +2941,10 @@ void SdlHost::record_display_frame(bool submitted) {
     }
 }
 
-void SdlHost::emit_display_frame(float interpolation, bool allow_vsync) {
+void SdlHost::emit_display_frame(float interpolation, bool allow_vsync, bool scheduled) {
+    const FrameTiming timing(TimingPhase::Render);
     if (active_backend_ != 0) {
-        record_display_frame(render_and_present_hw(interpolation, settings_.frame_gen, allow_vsync));
+        record_display_frame(render_and_present_hw(interpolation, settings_.frame_gen, allow_vsync, scheduled));
     } else {
         if (renderer_ == nullptr || texture_ == nullptr || latched_frame_rgba_.empty()) return;
         const auto *pixels = latched_frame_rgba_.data();
@@ -2959,13 +2972,15 @@ std::optional<DisplaySchedule::Time> SdlHost::service_display_tick() {
     const auto period = DisplaySchedule::Period{static_cast<std::int64_t>(1'000'000.0 / target_hz_)};
     if (const auto slot = display_schedule_.take_due(DisplaySchedule::Clock::now(), period)) {
         constexpr auto guest_period = DisplaySchedule::Period{33'333};
-        emit_display_frame(display_schedule_.interpolation(*slot, period, guest_period), settings_.vsync);
+        emit_display_frame(display_schedule_.interpolation(*slot, period, guest_period), settings_.vsync, true);
     }
     return display_schedule_.next();
 }
 
 void SdlHost::present_frame(const psprecomp::GuestMemory &memory, std::uint32_t fb_addr, std::uint32_t stride,
     std::uint32_t format, std::uint32_t sync) {
+    FrameTiming::report(headless_);
+    const FrameTiming timing(TimingPhase::Render);
     pump_events(true);
     if (memory_ != nullptr) cheats_.apply(*memory_);
     if (fb_addr == 0u || stride == 0u) {
@@ -2985,37 +3000,42 @@ void SdlHost::present_frame(const psprecomp::GuestMemory &memory, std::uint32_t 
         return;
     }
     last_fb_addr_ = norm_addr;
+    last_fb_stride_ = stride;
+    last_fb_format_ = format;
     last_fb_was_sync0_ = (sync == 0u);
 
     ++presented_frames_;
+    // Count only new guest buffers. A scheduled repeat or an interpolated
+    // presentation can mask a stalled simulation in the display FPS counter.
+    static const bool trace_guest_frames = std::getenv("P2_LOG_FRAME_TIMING") != nullptr;
+    if (trace_guest_frames) {
+        static thread_local FrameTiming::Clock::time_point previous{};
+        const auto now = FrameTiming::Clock::now();
+        const auto interval = presented_frames_ > 1u ? now - previous : FrameTiming::Clock::duration::zero();
+        previous = now;
+        std::cout << "[guest-frame] frame=" << presented_frames_ << " vb=" << kernel().vblank_count()
+                  << " interval_us=" << std::chrono::duration_cast<std::chrono::microseconds>(interval).count()
+                  << '\n';
+    }
     const bool hw_active = (active_backend_ > 0);
-    const bool need_sw_pixels = (!hw_active && texture_ != nullptr) ||
-                                (!hw_active && !dump_frame_path_.empty()) ||
-                                hw_active;
     std::size_t non_black = 0u;
-    if (need_sw_pixels) {
+    if (!hw_active && (texture_ != nullptr || !dump_frame_path_.empty())) {
         gpu_.extract_framebuffer_rgba(memory, fb_addr, stride, format, frame_rgba_);
-        const std::size_t step = hw_active ? 17u : 1u;
-        for (std::size_t i = 0; i < frame_rgba_.size(); i += step) {
-            if ((frame_rgba_[i] & 0x00FFFFFFu) != 0u) {
-                ++non_black;
-                if (hw_active) break;
-            }
+        for (const std::uint32_t px : frame_rgba_) {
+            if ((px & 0x00FFFFFFu) != 0u) ++non_black;
         }
-        if (non_black == 0u && hw_active) {
-            for (const std::uint32_t px : frame_rgba_) {
-                if ((px & 0x00FFFFFFu) != 0u) { ++non_black; break; }
-            }
-        }
-        black_frame_streak_ = (!hw_active && non_black == 0u) ? (black_frame_streak_ + 1u) : 0u;
-        if (!hw_active && (!dump_frame_path_.empty() || log_display_)) {
-            maybe_dump_frame(non_black);
-        }
+        black_frame_streak_ = non_black == 0u ? black_frame_streak_ + 1u : 0u;
+        if (!dump_frame_path_.empty() || log_display_) maybe_dump_frame(non_black);
+    } else if (hw_active) {
+        black_frame_streak_ = 0u;
     }
     if (log_display_ && (presented_frames_ <= 30u || (presented_frames_ % 60u) == 0u)) {
         std::cout << "[display] #" << presented_frames_ << " addr=0x" << std::hex << fb_addr << std::dec
                   << " stride=" << stride << " fmt=" << format << " sync=" << sync
-                  << " non_black=" << non_black << "\n";
+                  << " non_black=";
+        if (hw_active) std::cout << "unchecked";
+        else std::cout << non_black;
+        std::cout << '\n';
     }
 
 #if !defined(P2_HAS_SDL3)
@@ -3023,10 +3043,14 @@ void SdlHost::present_frame(const psprecomp::GuestMemory &memory, std::uint32_t 
 #else
     if (!hw_active && (renderer_ == nullptr || texture_ == nullptr)) return;
 
+    const auto fallback = [&]() {
+        gpu_.extract_framebuffer_rgba(memory, fb_addr, stride, format, frame_rgba_);
+        return frame_rgba_.data();
+    };
     if (active_backend_ >= 2) {
-        sdl_gpu_.begin_display_frame(memory, fb_addr, stride, format, frame_rgba_.data());
+        sdl_gpu_.begin_display_frame(fb_addr, fallback);
     } else if (active_backend_ == 1) {
-        d3d11_gpu_.begin_display_frame(memory, fb_addr, stride, format, frame_rgba_.data());
+        d3d11_gpu_.begin_display_frame(fb_addr, fallback);
     }
 
     if (!hw_active) {
@@ -3044,7 +3068,7 @@ void SdlHost::present_frame(const psprecomp::GuestMemory &memory, std::uint32_t 
         display_schedule_.latch(DisplaySchedule::Clock::now());
         (void)service_display_tick();
     } else {
-        emit_display_frame(1.0f, false);
+        emit_display_frame(1.0f, false, false);
     }
 #endif
 }
@@ -3222,8 +3246,14 @@ void SdlHost::mix_audio_stream(SDL_AudioStream *stream, int additional_bytes) {
                 dc_prev_out_r_ = dr;
                 l = dl;
                 r = dr;
-                if (std::abs(l) > 0.80f) l = std::tanh(l * 0.95f) / std::tanh(0.95f);
-                if (std::abs(r) > 0.80f) r = std::tanh(r * 0.95f) / std::tanh(0.95f);
+                if (std::abs(l) > 0.80f) {
+                    const float excess = std::abs(l) - 0.80f;
+                    l = std::copysign(0.80f + 0.20f * std::tanh(excess / 0.20f), l);
+                }
+                if (std::abs(r) > 0.80f) {
+                    const float excess = std::abs(r) - 0.80f;
+                    r = std::copysign(0.80f + 0.20f * std::tanh(excess / 0.20f), r);
+                }
             }
             mix[i * 2u] = std::clamp(l, -1.0f, 1.0f);
             mix[i * 2u + 1u] = std::clamp(r, -1.0f, 1.0f);

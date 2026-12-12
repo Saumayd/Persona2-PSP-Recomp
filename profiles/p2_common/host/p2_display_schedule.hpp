@@ -2,9 +2,40 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <optional>
 
 namespace p2_psp {
+
+// A busy loop needs to yield so virtual time can advance. Ordinary reads by
+// the game and the CRI worker in the same vblank must not count as a loop.
+struct DisplayPollGuard {
+    std::uint64_t vblank{UINT64_MAX};
+    std::uint32_t total{};
+    std::int32_t uid{};
+    std::uint32_t caller{};
+    unsigned consecutive{};
+
+    [[nodiscard]] bool should_yield(std::uint64_t now, std::int32_t thread, std::uint32_t ra) noexcept {
+        if (vblank != now) {
+            vblank = now;
+            total = 0;
+            consecutive = 0;
+        }
+        if (uid != thread || caller != ra) {
+            uid = thread;
+            caller = ra;
+            consecutive = 0;
+        }
+        ++total;
+        ++consecutive;
+        // Bound loops that alternate between more than one polling site.
+        if (consecutive < 3 && total < 64) return false;
+        total = 0;
+        consecutive = 0;
+        return true;
+    }
+};
 
 class DisplaySchedule {
 public:

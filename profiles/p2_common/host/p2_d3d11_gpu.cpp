@@ -1569,12 +1569,11 @@ void D3D11GpuBackend::apply_draw(const psprecomp::GuestMemory &memory, const Dra
 #endif
 }
 
-void D3D11GpuBackend::begin_display_frame(const psprecomp::GuestMemory &memory, std::uint32_t fb_addr,
-    std::uint32_t stride, std::uint32_t format, const std::uint32_t *fallback_rgba) {
+void D3D11GpuBackend::begin_display_frame(std::uint32_t fb_addr,
+    const std::function<const std::uint32_t*()> &fallback) {
 #if !defined(_WIN32)
-    (void)memory; (void)fb_addr; (void)stride; (void)format; (void)fallback_rgba;
+    (void)fb_addr; (void)fallback;
 #else
-    (void)memory; (void)stride; (void)format;
     if (!active()) return;
     // Rotate previous immutable curr_scene into prev_scene cleanly (pointer + size swap when matching).
     if (impl_->curr_scene_tex != nullptr && impl_->curr_scene_w > 0 && impl_->curr_scene_h > 0) {
@@ -1609,8 +1608,8 @@ void D3D11GpuBackend::begin_display_frame(const psprecomp::GuestMemory &memory, 
     auto it = impl_->targets.find(norm);
     if (it != impl_->targets.end() && it->second.drawn_this_frame && it->second.srv != nullptr) {
         impl_->latch_scene_snapshot(it->second.srv, it->second.w, it->second.h);
-    } else if (fallback_rgba != nullptr && impl_->edram_tex != nullptr) {
-        impl_->ctx->UpdateSubresource(impl_->edram_tex, 0, nullptr, fallback_rgba, kNativeW * 4u, 0);
+    } else if (impl_->edram_tex != nullptr) {
+        impl_->ctx->UpdateSubresource(impl_->edram_tex, 0, nullptr, fallback(), kNativeW * 4u, 0);
         impl_->latch_scene_snapshot(impl_->edram_srv, static_cast<int>(kNativeW), static_cast<int>(kNativeH));
     }
 
@@ -1833,12 +1832,13 @@ void D3D11GpuBackend::flush_overlay() {
 #endif
 }
 
-bool D3D11GpuBackend::present(bool allow_vsync) {
+bool D3D11GpuBackend::present(bool allow_vsync, bool nonblocking) {
 #if defined(_WIN32)
     if (!active()) return false;
-    return impl_->swapchain->Present((allow_vsync && settings_.vsync) ? 1u : 0u, 0u) == S_OK;
+    return impl_->swapchain->Present((allow_vsync && settings_.vsync) ? 1u : 0u,
+        nonblocking ? DXGI_PRESENT_DO_NOT_WAIT : 0u) == S_OK;
 #else
-    (void)allow_vsync;
+    (void)allow_vsync; (void)nonblocking;
     return false;
 #endif
 }
