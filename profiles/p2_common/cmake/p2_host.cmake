@@ -80,6 +80,8 @@ function(p2_add_game_target target_name profile generated_target)
     endif()
 endfunction()
 
+option(P2_REQUIRE_DESKTOP_MEDIA "Require SDL3, FFmpeg and Vulkan shader tools for a playable desktop build" OFF)
+
 function(p2_configure_host_target target_name)
     target_sources(${target_name} PRIVATE
         "${P2_COMMON_HOST_DIR}/p2_bootstrap.cpp"
@@ -165,10 +167,17 @@ function(p2_configure_host_target target_name)
             target_link_libraries(${target_name} PRIVATE "${P2_AVCODEC_LIB}" "${P2_AVUTIL_LIB}")
             target_compile_definitions(${target_name} PRIVATE P2_HAS_FFMPEG=1)
             message(STATUS "${target_name}: FFmpeg ATRAC3/ATRAC3+ decoding enabled (${P2_AVCODEC_LIB})")
+        elseif(P2_REQUIRE_DESKTOP_MEDIA)
+            message(FATAL_ERROR "Install the FFmpeg libavcodec and libavutil development packages.")
         endif()
     endif()
 
-    find_package(SDL3 QUIET)
+    if(P2_REQUIRE_DESKTOP_MEDIA)
+        find_package(SDL3 CONFIG REQUIRED)
+        find_program(P2_GLSLANG_VALIDATOR NAMES glslangValidator REQUIRED)
+    else()
+        find_package(SDL3 QUIET)
+    endif()
     if(SDL3_FOUND AND (NOT ANDROID OR P2_ANDROID_APP))
         target_link_libraries(${target_name} PRIVATE SDL3::SDL3)
         target_compile_definitions(${target_name} PRIVATE P2_HAS_SDL3=1)
