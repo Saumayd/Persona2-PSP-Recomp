@@ -23,7 +23,7 @@ import prepare_p2_iso as prep
 SOURCE = Path(__file__).resolve().parents[3]
 SOURCES = json.loads(Path(__file__).with_name("setup_sources.json").read_text(encoding="utf-8-sig"))
 PATCHES = {
-    "p2is": {"undub", "theatre", "is-hd", "portraits", "is-prompts", "autosave"},
+    "p2is": {"french", "undub", "theatre", "is-hd", "portraits", "is-prompts", "autosave"},
     "p2ep": {"english", "ep-hd", "ep-prompts", "ep-opening", "autosave"},
 }
 BASE_MODS = {
@@ -63,6 +63,11 @@ def edition(disc: str, options: set[str]) -> tuple[str, set[str]]:
         raise ValueError("A selected patch does not belong to this game.")
     if "portraits" in options:
         options = options | {"is-hd"}
+    if "french" in options:
+        if disc != "ULES01557":
+            raise ValueError("The French translation requires a clean European ULES-01557 dump.")
+        if "theatre" in options:
+            raise ValueError("Build French translation and Climax Theatre separately; both patch the disc.")
     if "undub" in options and disc != "ULUS10584":
         raise ValueError("The undub requires a North American ULUS-10584 dump.")
     if "theatre" in options and disc not in {"ULUS10584", "ULES01557"}:
@@ -204,6 +209,20 @@ def prepare_game(args, profile: str, options: set[str], game: Path, digest: str,
             if len(candidates) != 1 or edition(prep.iso_disc_id(candidates[0]), set())[0] != profile:
                 raise ValueError("The Eternal Punishment patcher did not create a matching ISO.")
             dump = candidates[0]
+        if "french" in options:
+            if args.xdelta is None:
+                raise ValueError("The Innocent Sin French translation requires xdelta3.")
+            progress(24, "Downloading and applying the Innocent Sin French translation")
+            patch = verified_download(cache, "is_french", "P2IS_FR_Beta_v.0.3.4.xdelta")
+            patched = root / "french.iso"
+            try:
+                run([args.xdelta, "-d", "-s", dump, patch, patched], timeout=300)
+            except subprocess.CalledProcessError as exc:
+                raise ValueError("The French patch could not be applied. Use a clean European ULES-01557 ISO, "
+                                 "or select an already-translated ISO without the French checkbox.") from exc
+            if prep.iso_disc_id(patched) != "ULES01557":
+                raise ValueError("The French patch did not create a matching European ISO.")
+            dump = patched
         if "undub" in options:
             progress(24, "Downloading and applying the Innocent Sin undub")
             archive = verified_download(cache, "undub", "p2is_undub.7z")
@@ -366,6 +385,8 @@ def main() -> int:
         identity = hashlib.sha256((digest + "|" + ",".join(sorted(options)) + "|" +
                                   ("|".join(prep.sha256_file(quests / name) for name in QUEST_FILES)
                                    if quests else "")).encode()).hexdigest()[:16]
+        if "french" in options:
+            identity = hashlib.sha256(f"{identity}|{SOURCES['is_french']['sha256']}".encode()).hexdigest()[:16]
         if args.python_decrypt_script:
             script_digest = prep.sha256_file(args.python_decrypt_script)
             identity = hashlib.sha256(f"{identity}|python|{script_digest}".encode()).hexdigest()[:16]

@@ -18,7 +18,7 @@ directory and preserves occupied save slots.
 
 | Game | Disc IDs the launcher accepts | Optional patches |
 | --- | --- | --- |
-| Innocent Sin | ULUS-10584, ULES-01557, NPJH-50329, ULJM-05759 | North America: Japanese voices, HD interface, portraits and Xbox prompts. North America and Europe: Climax Theatre. |
+| Innocent Sin | ULUS-10584, ULES-01557, NPJH-50329, ULJM-05759 | North America: Japanese voices, HD interface, portraits and Xbox prompts. North America and Europe: Climax Theatre. Europe: French translation (beta). |
 | Eternal Punishment | NPJH-50581, ULJM-06081 | English translation for NPJH-50581. HD textures, Xbox prompts and the HD opening for the Japanese editions and translated builds. |
 
 The portable compiler uses SHA-256-pinned native UCRT64 packages from
@@ -27,6 +27,12 @@ DXC, xdelta, and translation patches from their GitHub projects as needed.
 Optional GameBanana packs use its download API. The Eternal Punishment HD
 texture archive comes from the author’s [PPSSPP forum post](https://forums.ppsspp.org/showthread.php?tid=28838).
 Downloaded patches and tools are checked before use.
+
+For a clean European **ULES-01557** Innocent Sin ISO, select **French
+translation (beta)** to apply the pinned [Grimoire du Cœur translation](https://personalegrimoireducoeur.fr/p2is/).
+If you already applied the translation yourself, select the translated ISO
+and leave the French checkbox clear. Build Climax Theatre separately with
+a clean ISO.
 
 Select **Climax Theatre** and point the saves picker at your original
 memory-stick backup for all eight **Imported Films**. Setup looks for

@@ -277,7 +277,8 @@ function Resolve-WindowsToolchain {
     }
     Expand-Tool "dxc" "dxc.zip" (Join-Path $managed "dxc") $dxc
     $delta = ""
-    if (($Patches -split ",") -contains "undub") {
+    $selectedPatches = $Patches -split ","
+    if ($selectedPatches -contains "undub" -or $selectedPatches -contains "french") {
         $delta = Join-Path $managed "xdelta/xdelta3-3.2.2-windows-x86_64/xdelta3.exe"
         Expand-Tool "xdelta" "xdelta.zip" (Join-Path $managed "xdelta") $delta
     }

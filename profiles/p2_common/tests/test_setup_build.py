@@ -34,6 +34,17 @@ class SetupBuildTests(unittest.TestCase):
             with self.subTest(disc=disc, options=options), self.assertRaises(ValueError):
                 setup.edition(disc, options)
 
+    def test_french_translation_requires_european_iso_and_separate_theatre_build(self):
+        self.assertEqual(setup.edition("ULES01557", {"french", "autosave"}),
+                         ("p2is", {"french", "autosave"}))
+        self.assertEqual(setup.edition("ULES01557", set()), ("p2is", set()))
+        with self.assertRaisesRegex(ValueError, "clean European"):
+            setup.edition("ULUS10584", {"french"})
+        with self.assertRaisesRegex(ValueError, "separately"):
+            setup.edition("ULES01557", {"french", "theatre"})
+        with self.assertRaisesRegex(ValueError, "does not belong"):
+            setup.edition("ULJM06081", {"french"})
+
     def test_quest_detection_requires_all_eight_files(self):
         saves = self.home / "stick" / "PSP/SAVEDATA"
         saves.mkdir(parents=True)
