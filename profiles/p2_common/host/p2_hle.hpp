@@ -64,7 +64,7 @@ void register_io(
     const std::filesystem::path &memory_stick);
 void register_media(HleRegistrar &hle);
 void register_utility(HleRegistrar &hle, const std::filesystem::path &memory_stick);
-void register_audio_codecs(HleRegistrar &hle);
+void register_audio_codecs(HleRegistrar &hle, const std::filesystem::path &game_dir);
 
 void serialize_io_state(BinaryWriter &out);
 [[nodiscard]] bool deserialize_io_state(BinaryReader &in);

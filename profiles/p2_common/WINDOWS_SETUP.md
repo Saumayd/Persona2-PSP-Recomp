@@ -1,5 +1,29 @@
 # Persona 2 PSP Recompiler for Windows
 
+### Updating to the Windows v1.2 graphics fix
+
+Extract this ZIP into a **new folder**. Open the new launcher and choose
+**Build game** with your original ISO and the same patch choices for each
+game. **Play last build** alone starts the old executable. Keep the existing
+Games folder and back up your saves before upgrading. This build restores
+black backgrounds, color tints and fades on sprites without vertex colors.
+
+Use **Open setup log** to review the current build. The prior log is kept as
+`Setup.previous.log`. If a download fails, retry with the same selections.
+Verified downloads are reused. Keep the Games folder because it contains
+your saves. Moving to a new source folder refreshes the CMake configuration
+with CMake 3.24 or newer.
+
+If colours still look washed out, close the game, then use **Video
+test** on the last build. Compare neutral Vulkan with software rendering
+in the same scene. These launches disable settings writes and auto-save.
+Use **Play last build** to return to your normal settings. Report the disc
+ID, scene, GPU and differences between modes. Check logs for private paths
+before sharing them.
+
+For the experimental music and event tools, see
+`source/profiles/p2_common/RESTORATION.md` in the ZIP.
+
 1. Extract the whole release ZIP and open **Persona2Recompiler.exe**.
 2. Select your **PSP game dump** in ISO format. The launcher identifies the
    game and region, then shows compatible patches. Select a PSP save folder

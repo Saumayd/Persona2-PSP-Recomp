@@ -56,6 +56,36 @@ void test_rle_compression_roundtrip() {
         "mismatched expected size must be rejected");
 }
 
+void test_ge_sprite_colors() {
+    psprecomp::Runtime rt(32u * 1024u * 1024u);
+    p2_psp::gpu::GeState ge;
+    auto &mem = rt.memory();
+    constexpr std::uint32_t list = 0x08801000u;
+    constexpr std::uint32_t commands[] = {
+        0x10080000u, 0x01802000u, 0x12800100u, // BASE, VADDR, through s16 positions
+        0x55000000u, 0x580000FFu, 0x04060002u, // opaque black sprite (#34)
+        0x01802000u, 0x55123456u, 0x58000033u, 0x04060002u, // same vertices, new tint
+        0x01802100u, 0x1280011Cu, 0x04060002u, // explicit RGBA8888
+        0x0C000000u,
+    };
+    auto pc = list;
+    for (auto word : commands) {
+        mem.store32(pc, word);
+        pc += 4;
+    }
+    mem.store32(0x08802100u, 0xAABBCCDDu);
+    mem.store32(0x0880210Cu, 0x11223344u);
+    std::vector<std::uint32_t> colors;
+    ge.set_draw_sink([&](const p2_psp::gpu::DrawCall &call) {
+        for (const auto &v : call.vertices) colors.push_back(v.color);
+    });
+    bool finished = false;
+    ge.execute(mem, list, 0, finished);
+    check(finished && colors == std::vector<std::uint32_t>{
+        0xFF000000u, 0xFF000000u, 0x33123456u, 0x33123456u, 0xAABBCCDDu, 0x11223344u},
+        "sprites must inherit current material RGBA only when vertex colors are absent");
+}
+
 void test_full_runtime_capture_and_restore() {
     namespace fs = std::filesystem;
     const fs::path tmp = fs::temp_directory_path() / "p2_savestate_unit_test";
@@ -140,6 +170,7 @@ void test_full_runtime_capture_and_restore() {
 } // namespace
 
 int main() {
+    test_ge_sprite_colors();
     test_rle_compression_roundtrip();
     test_full_runtime_capture_and_restore();
     std::cout << "Save state & auto-save tests passed.\n";

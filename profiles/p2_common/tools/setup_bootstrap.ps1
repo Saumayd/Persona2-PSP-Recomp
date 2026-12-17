@@ -21,9 +21,20 @@ $manifest = Get-Content (Join-Path $PSScriptRoot "setup_sources.json") -Raw | Co
 $tar = Join-Path $env:SystemRoot "System32/tar.exe"
 $curl = Join-Path $env:SystemRoot "System32/curl.exe"
 
+function Get-Sha256([string]$Path) {
+    $stream = [IO.File]::OpenRead((Get-Item -LiteralPath $Path).FullName)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace("-", "")
+    } finally {
+        $sha.Dispose()
+        $stream.Dispose()
+    }
+}
+
 function Test-Asset([string]$Path, [string]$Digest) {
     return (Test-Path -LiteralPath $Path -PathType Leaf) -and
-           ((Get-FileHash -LiteralPath $Path).Hash -eq $Digest)
+           ((Get-Sha256 $Path) -eq $Digest)
 }
 
 function Get-Asset([string]$Key, [string]$FileName) {
@@ -33,7 +44,7 @@ function Get-Asset([string]$Key, [string]$FileName) {
     $partial = "$file.$PID.partial"
     try {
         Write-Host "Downloading $Key"
-        & $curl --fail --silent --show-error --location --retry 2 --max-time 180 $asset.url --output $partial
+        & $curl --fail --silent --show-error --location --retry 2 --connect-timeout 30 --speed-limit 512 --speed-time 90 --max-time 1800 $asset.url --output $partial
         if ($LASTEXITCODE -ne 0 -or -not (Test-Asset $partial $asset.sha256)) {
             throw "Could not download and verify $Key."
         }
@@ -159,7 +170,7 @@ function Ensure-CaBundle([string]$Prefix) {
 function Install-Portables([string]$Directory) {
     $lockFile = Join-Path $PSScriptRoot "setup_ucrt_packages.json"
     $packages = ConvertFrom-Json (Get-Content -LiteralPath $lockFile -Raw)
-    $revision = (Get-FileHash -LiteralPath $lockFile).Hash.Substring(0, 16).ToLowerInvariant()
+    $revision = (Get-Sha256 $lockFile).Substring(0, 16).ToLowerInvariant()
     $destination = Join-Path $Directory $revision
     $prefix = Join-Path $destination "ucrt64"
     if ((Has-Compiler $prefix) -and (Test-Path "$prefix/bin/cmake.exe") -and
@@ -186,18 +197,23 @@ function Install-Portables([string]$Directory) {
         Set-Content -LiteralPath $config -Value $lines -Encoding Ascii
         Push-Location -LiteralPath $downloads
         try {
-            & $curl --parallel --parallel-max 8 --fail --silent --show-error --location --retry 2 --max-time 180 --config $config
+            Write-Host "Downloading $($pending.Count) missing packages. Verified files are reused on retry."
+            & $curl --parallel --parallel-max 4 --fail --silent --show-error --location --retry 2 --connect-timeout 30 --speed-limit 512 --speed-time 90 --max-time 1800 --config $config
+            $failed = @()
             foreach ($package in $pending) {
                 $partial = $package.file + ".partial"
                 if (-not (Test-Asset $partial $package.sha256)) {
                     $mirror = "https://mirror.msys2.org/mingw/ucrt64/" + $package.file
-                    & $curl --fail --silent --show-error --location --retry 2 --max-time 120 $mirror --output $partial
+                    Write-Host "Retrying $($package.file) from an alternate mirror"
+                    & $curl --fail --silent --show-error --location --retry 2 --connect-timeout 30 --speed-limit 512 --speed-time 90 --max-time 1800 $mirror --output $partial
                 }
                 if (-not (Test-Asset $partial $package.sha256)) {
-                    throw "Could not download and verify $($package.file)."
+                    $failed += $package.file
+                    continue
                 }
                 Move-Item -LiteralPath $partial -Destination $package.file -Force
             }
+            if ($failed.Count) { throw "Could not download and verify $($failed -join ', '). Retry Build to fetch only missing packages." }
         } finally {
             Pop-Location
             Remove-Item -LiteralPath $config
@@ -209,7 +225,10 @@ function Install-Portables([string]$Directory) {
     if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
     New-Item -ItemType Directory -Force $staging | Out-Null
     try {
+        $count = 0
         foreach ($package in $packages) {
+            $count++
+            if ($count % 10 -eq 1) { Write-Host "##step|13|Unpacking compiler libraries ($count of $($packages.Count))" }
             Unpack-ZstPackage (Join-Path $downloads $package.file) $staging $package.file
         }
         $candidate = Join-Path $staging "ucrt64"
@@ -226,7 +245,7 @@ function Install-Portables([string]$Directory) {
 }
 
 function Resolve-WindowsToolchain {
-    Write-Output "##step|5|Preparing Windows build tools"
+    Write-Host "##step|5|Preparing Windows build tools"
     $ucrt = ""
     $cmake = ""
     $ninja = ""
@@ -275,7 +294,12 @@ function Resolve-WindowsToolchain {
         Expand-Tool "pspdecrypt" "pspdecrypt.zip" (Split-Path $psp) $psp
         $decrypt = @("--pspdecrypt", $psp)
     }
-    Expand-Tool "dxc" "dxc.zip" (Join-Path $managed "dxc") $dxc
+    try {
+        Expand-Tool "dxc" "dxc.zip" (Join-Path $managed "dxc") $dxc
+    } catch {
+        Write-Warning "Direct3D 12 shader compiler unavailable. Continuing with Direct3D 11 and Vulkan. $($_.Exception.Message)"
+        $dxc = ""
+    }
     $delta = ""
     $selectedPatches = $Patches -split ","
     if ($selectedPatches -contains "undub" -or $selectedPatches -contains "french") {
@@ -302,9 +326,10 @@ function Invoke-Setup {
     if (-not $Dump) { throw "Select a PSP ISO to build." }
     $arguments = @(
         (Join-Path $PSScriptRoot "setup_build.py"), "--dump", $Dump, "--work", $work, "--cmake", $tc.Cmake,
-        "--ninja", $tc.Ninja, "--ucrt", $tc.Ucrt, "--sdl", $tc.Sdl, "--dxc", $tc.Dxc
+        "--ninja", $tc.Ninja, "--ucrt", $tc.Ucrt, "--sdl", $tc.Sdl
     )
     $arguments += $tc.DecryptArgs
+    if ($tc.Dxc) { $arguments += @("--dxc", $tc.Dxc) }
     if ($Saves) { $arguments += @("--saves", $Saves) }
     if ($Patches) { $arguments += @("--patches", $Patches) }
     if ($tc.Xdelta) { $arguments += @("--xdelta", $tc.Xdelta) }

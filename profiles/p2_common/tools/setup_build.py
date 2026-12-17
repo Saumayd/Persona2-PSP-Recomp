@@ -277,6 +277,21 @@ def install_visuals(args, options: set[str], game: Path) -> None:
             ini.write_text("enabled=1\ninterval_sec=60\nauto_resume=0\n", encoding="ascii")
 
 
+def configure_build(cmake, directory, options, env):
+    # A new release often lives in a different extraction directory. Refresh
+    # only CMake metadata. The existing build/bin/game contains player saves.
+    cache = directory / "CMakeCache.txt"
+    command = [cmake, "-S", SOURCE, "-B", directory, *options]
+    if cache.is_file():
+        lines = cache.read_text(encoding="utf-8", errors="replace").splitlines()
+        previous = next((line.split("=", 1)[1] for line in lines
+                         if line.startswith("CMAKE_HOME_DIRECTORY:INTERNAL=")), "")
+        if previous and Path(previous).resolve() != SOURCE.resolve():
+            print("Source folder changed. Refreshing CMake while keeping game files and saves.", flush=True)
+            command.insert(1, "--fresh")
+    run(command, env=env)
+
+
 def generate_game(args, install: Path, game: Path) -> Path:
     env = dict(os.environ)
     env["PATH"] = str(args.ucrt / "bin") + os.pathsep + env["PATH"]
@@ -287,11 +302,10 @@ def generate_game(args, install: Path, game: Path) -> Path:
               f"-DCMAKE_CXX_COMPILER={(args.ucrt / 'bin/g++.exe').as_posix()}",
               "-DPSPRECOMP_BUILD_RECOMPILER_GUI=OFF", "-DPSPRECOMP_BUILD_TESTS=OFF",
               "-DPSPRECOMP_BUILD_PROFILE_TESTS=OFF"]
-    configure = [args.cmake, "-S", SOURCE, "-B"]
     recomp = tool_dir / "psp_recomp.exe"
     elf = game / "EBOOT.ELF"
     progress(49, "Preparing the native recompiler")
-    run([*configure, tool_dir, *common], env=env)
+    configure_build(args.cmake, tool_dir, common, env)
     run([args.cmake, "--build", tool_dir, "--target", "psp_recomp", "-j2"], env=env)
     stamp = generated / "inputs.txt"
     token = prep.sha256_file(elf) + "\n" + prep.sha256_file(recomp)
@@ -320,12 +334,12 @@ def build_game(args, profile: str, install: Path, game: Path) -> Path:
               f"-DCMAKE_CXX_COMPILER={(args.ucrt / 'bin/g++.exe').as_posix()}",
               "-DPSPRECOMP_BUILD_RECOMPILER_GUI=OFF", "-DPSPRECOMP_BUILD_TESTS=OFF",
               "-DPSPRECOMP_BUILD_PROFILE_TESTS=OFF"]
-    configure = [args.cmake, "-S", SOURCE, "-B"]
+    dxc = args.dxc.as_posix() if args.dxc else "P2_DXC-NOTFOUND"
     progress(66, "Building the Windows game. The first build can take several minutes.")
-    run([*configure, build, *common, f"-DPSPRECOMP_PROFILE={profile}",
+    configure_build(args.cmake, build, [*common, f"-DPSPRECOMP_PROFILE={profile}",
          f"-D{profile.upper()}_GENERATED_DIR={generated.as_posix()}",
          f"-DCMAKE_PREFIX_PATH={args.ucrt.as_posix()}", f"-DSDL3_DIR={args.sdl.as_posix()}",
-         f"-DP2_DXC={args.dxc.as_posix()}", "-DPSPRECOMP_GENERATED_JOBS=2",
+         f"-DP2_DXC={dxc}", "-DPSPRECOMP_GENERATED_JOBS=2",
          "-DPSPRECOMP_GENERATED_OPT_LEVEL=0", "-DPSPRECOMP_AOT_PRODUCTION_FASTPATHS=ON"], env=env)
     run([args.cmake, "--build", build, "--target", "Yakumo", "-j2"], env=env)
     exe = build / "bin" / (profile + ".exe")
@@ -345,8 +359,9 @@ def build_game(args, profile: str, install: Path, game: Path) -> Path:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    for path in ("dump", "work", "cmake", "ninja", "ucrt", "sdl", "dxc"):
+    for path in ("dump", "work", "cmake", "ninja", "ucrt", "sdl"):
         parser.add_argument("--" + path, type=Path, required=True)
+    parser.add_argument("--dxc", type=Path)
     decrypt = parser.add_mutually_exclusive_group(required=True)
     decrypt.add_argument("--pspdecrypt", type=Path)
     decrypt.add_argument("--python-decrypt-script", type=Path)
@@ -372,7 +387,8 @@ def main() -> int:
                 "Decryptor Python interpreter")
         else:
             args.pspdecrypt = validate_executable(args.pspdecrypt, {"pspdecrypt", "pspdecrypt.exe"}, "--pspdecrypt")
-        args.dxc = validate_executable(args.dxc, {"dxc", "dxc.exe"}, "--dxc")
+        if args.dxc:
+            args.dxc = validate_executable(args.dxc, {"dxc", "dxc.exe"}, "--dxc")
         if args.xdelta:
             args.xdelta = validate_executable(args.xdelta, {"xdelta3", "xdelta3.exe"}, "--xdelta")
         validate_executable(args.ucrt / "bin/gcc.exe", {"gcc.exe"}, "UCRT C compiler")
