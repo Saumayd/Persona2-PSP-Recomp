@@ -2,6 +2,7 @@ param(
     [string]$Dump,
     [string]$Saves,
     [string]$Patches = "",
+    [string]$PsxBin,
     [string]$PythonDecryptScript,
     [string]$PythonDecryptInterpreter,
     [string]$WorkRoot = (Join-Path $env:LOCALAPPDATA "Persona2Recompiler"),
@@ -332,6 +333,7 @@ function Invoke-Setup {
     if ($tc.Dxc) { $arguments += @("--dxc", $tc.Dxc) }
     if ($Saves) { $arguments += @("--saves", $Saves) }
     if ($Patches) { $arguments += @("--patches", $Patches) }
+    if ($PsxBin) { $arguments += @("--psx-bin", $PsxBin) }
     if ($tc.Xdelta) { $arguments += @("--xdelta", $tc.Xdelta) }
     & "$($tc.Ucrt)/bin/python.exe" @arguments
     exit $LASTEXITCODE

@@ -35,6 +35,11 @@ class SetupBuildTests(unittest.TestCase):
             setup.validate_executable(trusted, {"ninja.exe"}, "build tool")
 
     def test_disc_and_patch_compatibility(self):
+        options = {"uncensored", "autosave", "theatre", "undub"}
+        self.assertEqual(setup.edition("ULUS10584", options), ("p2is", options))
+        for disc in ("ULES01557", "NPJH50581", "ULJM06081"):
+            with self.assertRaises(ValueError):
+                setup.edition(disc, {"uncensored"})
         self.assertEqual(setup.edition("ULUS10584", {"portraits", "theatre"}),
                          ("p2is", {"portraits", "is-hd", "theatre"}))
         self.assertEqual(setup.edition("ULES01557", {"theatre", "autosave"}), ("p2is", {"theatre", "autosave"}))

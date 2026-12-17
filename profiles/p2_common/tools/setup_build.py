@@ -23,7 +23,7 @@ import prepare_p2_iso as prep
 SOURCE = Path(__file__).resolve().parents[3]
 SOURCES = json.loads(Path(__file__).with_name("setup_sources.json").read_text(encoding="utf-8-sig"))
 PATCHES = {
-    "p2is": {"french", "undub", "theatre", "is-hd", "portraits", "is-prompts", "autosave"},
+    "p2is": {"french", "undub", "theatre", "is-hd", "portraits", "is-prompts", "autosave", "uncensored"},
     "p2ep": {"english", "ep-hd", "ep-prompts", "ep-opening", "autosave"},
 }
 BASE_MODS = {
@@ -68,6 +68,8 @@ def edition(disc: str, options: set[str]) -> tuple[str, set[str]]:
             raise ValueError("The French translation requires a clean European ULES-01557 dump.")
         if "theatre" in options:
             raise ValueError("Build French translation and Climax Theatre separately; both patch the disc.")
+    if "uncensored" in options and disc != "ULUS10584":
+        raise ValueError("Uncensored requires North American Innocent Sin (ULUS-10584).")
     if "undub" in options and disc != "ULUS10584":
         raise ValueError("The undub requires a North American ULUS-10584 dump.")
     if "theatre" in options and disc not in {"ULUS10584", "ULES01557"}:
@@ -253,6 +255,13 @@ def prepare_game(args, profile: str, options: set[str], game: Path, digest: str,
                               *decrypt_args, *overrides])
         if prepared:
             raise ValueError("Game setup failed. See the setup log for the patcher's output.")
+        if "uncensored" in options:
+            import restore_is
+            progress(40, "Restoring Innocent Sin dialogue, portrait and symbols from your PS1 BIN")
+            restored = root / "restored.iso"
+            restore_is.build(args.psx_bin, target / "disc.iso", restored)
+            restored.replace(target / "disc.iso")
+            print("Verified 17 dialogue events, two battle labels, four map events and one portrait.", flush=True)
         (target / ".source-sha256").write_text(digest, encoding="ascii")
         target.rename(game)
 
@@ -369,6 +378,7 @@ def main() -> int:
     parser.add_argument("--saves", type=Path)
     parser.add_argument("--xdelta", type=Path)
     parser.add_argument("--patches", default="")
+    parser.add_argument("--psx-bin", type=Path)
     args = parser.parse_args()
     try:
         args.dump = args.dump.resolve(strict=True)
@@ -396,6 +406,10 @@ def main() -> int:
         progress(18, "Checking the selected disc")
         disc = prep.iso_disc_id(args.dump)
         profile, options = edition(disc, set(filter(None, args.patches.split(","))))
+        if "uncensored" in options:
+            if not args.psx_bin or not args.psx_bin.is_file():
+                raise ValueError("Select your original Japanese Innocent Sin PS1 BIN (SLPS-02100).")
+            args.psx_bin = args.psx_bin.resolve(strict=True)
         quests = find_quests(args.dump, args.saves) if "theatre" in options else None
         digest = prep.sha256_file(args.dump)
         identity = hashlib.sha256((digest + "|" + ",".join(sorted(options)) + "|" +
