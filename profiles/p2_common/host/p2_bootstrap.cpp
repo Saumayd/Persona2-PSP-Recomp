@@ -260,7 +260,7 @@ int run_bootstrap(const ProfileIdentity &identity, int argc, char **argv) {
         register_io(hle, game_dir, game_dir / "disc.iso", game_dir / "ms0");
         register_media(hle);
         register_utility(hle, game_dir / "ms0");
-        register_audio_codecs(hle);
+        register_audio_codecs(hle, game_dir);
 
         std::size_t stubbed = 0u;
         if (module) {

@@ -15,6 +15,18 @@ class SetupBuildTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.home = Path(temporary.name)
 
+    def test_reconfigure_after_moving_setup_preserves_game(self):
+        save = self.home / "bin/game/ms0/slot"
+        save.parent.mkdir(parents=True)
+        save.write_bytes(b"saved")
+        cache = self.home / "CMakeCache.txt"
+        for root, refresh in [(setup.SOURCE, False), (self.home / "earlier version", True)]:
+            cache.write_text(f"CMAKE_HOME_DIRECTORY:INTERNAL={root}\n", encoding="utf8")
+            with patch.object(setup, "run") as run:
+                setup.configure_build("cmake", self.home, ["-G", "Ninja"], {})
+                self.assertEqual("--fresh" in run.call_args.args[0], refresh)
+            self.assertEqual(save.read_bytes(), b"saved")
+
     def test_tool_paths_require_the_expected_executable_name(self):
         trusted = self.home / "cmake.exe"
         trusted.touch()

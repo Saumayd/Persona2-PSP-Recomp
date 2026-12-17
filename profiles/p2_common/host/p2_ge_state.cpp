@@ -1250,6 +1250,11 @@ void GeState::draw_primitive(const GuestMemory &memory, std::uint32_t data) {
     }
     
     if (stride == 0u || (call.vertices.empty() && call.raw_vertices == nullptr)) return;
+    // Without a color attribute the GE uses the current material RGBA.
+    // Apply it per draw, since fades reuse the same geometry with new alpha.
+    if (!call.has_vertex_color && call.material_color != 0xFFFFFFFFu) {
+        for (auto &vertex : call.vertices) vertex.color = call.material_color;
+    }
     // A prim leaves VADDR/IADDR alone but advances the pointer it consumed, so
     // a run of prims can share one setup. An indexed prim consumes indices, not
     // vertices: advancing the vertex pointer instead walked it off the mesh and

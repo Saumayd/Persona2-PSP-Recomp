@@ -30,6 +30,9 @@ internal sealed class SetupLauncher : Form
     private readonly ProgressBar progress = new ProgressBar();
     private readonly Button build = new Button();
     private readonly Button play = new Button();
+    private readonly Button video = new Button();
+    private string stage, firstError;
+    private bool cancelled;
     private readonly List<Button> inputButtons = new List<Button>();
     private readonly List<CheckBox> patches = new List<CheckBox>();
     private string profile = "";
@@ -74,7 +77,7 @@ internal sealed class SetupLauncher : Form
 
     private SetupLauncher(bool smoke)
     {
-        Text = "Persona 2 PSP Recompiler";
+        Text = "Persona 2 PSP Recompiler  •  Windows preview";
         if (File.Exists(Inspector)) Icon = Icon.ExtractAssociatedIcon(Inspector);
         BackColor = Background;
         ForeColor = Foreground;
@@ -93,7 +96,19 @@ internal sealed class SetupLauncher : Form
 
         var header = new Panel { Dock = DockStyle.Fill };
         header.Controls.Add(Title("Persona 2 PSP Recompiler", 27, Foreground, 0, 0, 730));
-        header.Controls.Add(Title("Build Innocent Sin or Eternal Punishment from your PSP disc.", 11, Secondary, 0, 51, 730));
+        header.Controls.Add(Title("1   Choose ISO      /      2   Select patches      /      3   Build and play", 11, Secondary, 0, 51, 570));
+        var logs = new Button();
+        ConfigureButton(logs, "Open setup log", 145, false);
+        logs.Location = new Point(header.Width - 150, 9);
+        logs.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        logs.Click += delegate {
+            string file = Path.Combine(Work, "Setup.log");
+            if (!File.Exists(file)) { status.Text = "No build log yet. Choose an ISO and start a build."; return; }
+            try { Process.Start(new ProcessStartInfo(file) { UseShellExecute = true }); }
+            catch (Exception ex) { status.Text = ex.Message; }
+        };
+        header.Controls.Add(logs);
+        logs.BringToFront();
         root.Controls.Add(header, 0, 0);
         root.SetColumnSpan(header, 2);
 
@@ -148,11 +163,18 @@ internal sealed class SetupLauncher : Form
         AddPatch(choices, "autosave", "Auto-Save & Quick-Resume", "p2is|p2ep");
         form.Controls.Add(choices);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 51, Padding = new Padding(0, 5, 0, 1) };
-        ConfigureButton(build, "Build game", 132, true);
-        ConfigureButton(play, "Play last build", 145, false);
+        ConfigureButton(build, "Build game", 108, true);
+        ConfigureButton(play, "Play last build", 115, false);
         var folder = new Button();
-        ConfigureButton(folder, "Open build folder", 150, false);
-        actions.Controls.AddRange(new Control[] { build, play, folder });
+        ConfigureButton(folder, "Open folder", 116, false);
+        ConfigureButton(video, "Video test", 99, false);
+        video.Click += delegate {
+            var options = new ContextMenuStrip();
+            options.Items.Add("Last build • Neutral Vulkan", null, delegate { OpenBuild(true, "P2_VULKAN"); });
+            options.Items.Add("Last build • Software rendering", null, delegate { OpenBuild(true, "P2_SW_GPU"); });
+            options.Show(video, 0, video.Height);
+        };
+        actions.Controls.AddRange(new Control[] { build, play, video, folder });
         build.Click += StartBuild;
         play.Click += delegate { OpenBuild(true); };
         folder.Click += delegate {
@@ -160,7 +182,7 @@ internal sealed class SetupLauncher : Form
             else CancelBuild();
         };
         build.EnabledChanged += delegate {
-            folder.Text = worker == null ? "Open build folder" : "Cancel build";
+            folder.Text = worker == null ? "Open folder" : "Cancel build";
         };
         play.Enabled = LastGame() != null;
         form.Controls.Add(actions);
@@ -283,6 +305,7 @@ internal sealed class SetupLauncher : Form
             patch.Enabled = worker == null;
         }
         build.Enabled = profile != "" && worker == null;
+        play.Enabled = video.Enabled = worker == null && LastGame() != null;
     }
 
     private void ChooseDump(object sender, EventArgs e)
@@ -366,7 +389,13 @@ internal sealed class SetupLauncher : Form
             worker.ErrorDataReceived += ReadBuildOutput;
             worker.Exited += BuildExited;
             Directory.CreateDirectory(Work);
-            buildLog = new StreamWriter(Path.Combine(Work, "Setup.log"), false, Encoding.UTF8);
+            string logFile = Path.Combine(Work, "Setup.log");
+            if (File.Exists(logFile)) File.Copy(logFile, Path.Combine(Work, "Setup.previous.log"), true);
+            buildLog = new StreamWriter(logFile, false, Encoding.UTF8) { AutoFlush = true };
+            cancelled = false;
+            stage = "Starting setup";
+            firstError = null;
+            buildLog.WriteLine("Windows preview | " + disc + " | " + DateTime.Now.ToString("s"));
             log.Clear();
             progress.Value = 0;
             status.Text = "Starting setup";
@@ -397,6 +426,7 @@ internal sealed class SetupLauncher : Form
                 UseShellExecute = false, CreateNoWindow = true
             })) { }
             status.Text = "Stopping setup";
+            cancelled = true;
         }
         catch (Exception exc) { status.Text = exc.Message; }
     }
@@ -407,6 +437,8 @@ internal sealed class SetupLauncher : Form
         BeginInvoke(new Action(delegate
         {
             if (buildLog != null) buildLog.WriteLine(e.Data);
+            if (firstError == null && Regex.IsMatch(e.Data, @"^(CMake Error|Setup failed:|Unable to unpack|Could not download)|: (fatal )?error:|preprocessing failed", RegexOptions.IgnoreCase))
+                firstError = e.Data;
             if (e.Data.StartsWith("##step|", StringComparison.Ordinal))
             {
                 string[] fields = e.Data.Split(new[] { '|' }, 3);
@@ -414,7 +446,9 @@ internal sealed class SetupLauncher : Form
                 if (fields.Length == 3 && int.TryParse(fields[1], out value) && value >= 0 && value <= 100)
                 {
                     progress.Value = value;
-                    status.Text = fields[2];
+                    stage = status.Text = fields[2];
+                    firstError = null;
+                    log.AppendText(Environment.NewLine + stage + Environment.NewLine);
                 }
             }
             else
@@ -447,12 +481,20 @@ internal sealed class SetupLauncher : Form
         int code = process.ExitCode;
         BeginInvoke(new Action(delegate {
             process.Dispose();
+            if (buildLog != null) buildLog.WriteLine("Setup exit code: " + code);
             if (buildLog != null) { buildLog.Dispose(); buildLog = null; }
             worker = null;
             foreach (Button button in inputButtons) button.Enabled = true;
             RefreshPatches();
             play.Enabled = LastGame() != null;
-            status.Text = code == 0 ? "Build complete. Select Play last build." : "Setup stopped. The log shows where it failed.";
+            build.Text = code == 0 ? "Build game" : "Retry build";
+            status.Text = code == 0 ? "Build complete. Select Play last build." :
+                cancelled ? "Cancelled. Verified downloads are kept." : "Build failed (exit " + code + "). Open setup log for details.";
+            if (code != 0 && !cancelled)
+                log.AppendText(Environment.NewLine + stage + Environment.NewLine +
+                    (firstError ?? "Review the preceding output.") + Environment.NewLine +
+                    (progress.Value <= 13 ? "Check free space and internet access. Retry reuses verified packages." :
+                    "Retry with the same ISO and patches. Keep the Games folder to preserve saves.") + Environment.NewLine);
         }));
     }
 
@@ -468,12 +510,24 @@ internal sealed class SetupLauncher : Form
         catch (ArgumentException) { return null; }
     }
 
-    private void OpenBuild(bool launch)
+    private void OpenBuild(bool launch, string test = null)
     {
         string exe = LastGame();
         if (exe == null) return;
         string folder = Path.GetDirectoryName(exe);
-        try { Process.Start(new ProcessStartInfo(launch ? exe : folder) { WorkingDirectory = folder, UseShellExecute = true }); }
+        try {
+            var start = new ProcessStartInfo(launch ? exe : folder) { WorkingDirectory = folder, UseShellExecute = test == null };
+            if (test != null) {
+                start.EnvironmentVariables.Remove("P2_SW_GPU");
+                start.EnvironmentVariables.Remove("P2_VULKAN");
+                foreach (string key in new[] { test, "P2_SAFE_VIDEO", "P2_NO_CONFIG_SAVE" }) start.EnvironmentVariables[key] = "1";
+                start.EnvironmentVariables["P2_SHADER"] = "0";
+                start.EnvironmentVariables["P2_XBRZ"] = "0";
+                start.EnvironmentVariables["P2_INTERNAL_SCALE"] = "1";
+                status.Text = "Video test only. Close the game and use Play for your usual settings.";
+            }
+            Process.Start(start);
+        }
         catch (Exception exc) { status.Text = exc.Message; }
     }
 }

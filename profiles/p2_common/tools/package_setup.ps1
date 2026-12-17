@@ -1,5 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string]$InspectorBuild,
+    [string]$SourceRef = "HEAD",
     [string]$Output = "out/releases/Persona2-PSP-Recompiler-v1.2-win64.zip"
 )
 
@@ -15,17 +16,18 @@ try {
     Copy-Item -LiteralPath $inspector -Destination (Join-Path $stage "DiscInspector.exe")
     $compiler = Join-Path $env:SystemRoot "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     $launcher = Join-Path $stage "Persona2Recompiler.exe"
-    $code = Join-Path $PSScriptRoot "SetupLauncher.cs"
-    & $compiler /nologo /target:winexe /platform:x64 /optimize+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$launcher" $code
-    if ($LASTEXITCODE -ne 0) { throw "The Windows setup launcher failed to compile." }
-
     $tracked = Join-Path $stage "tracked.zip"
-    & git -C $root archive --prefix=source/ --format=zip -o $tracked HEAD -- . ':(exclude)site/assets/alpha-video.mp4'
+    $tree = & git -C $root rev-parse --verify --end-of-options "$SourceRef^{tree}"
+    if ($LASTEXITCODE -ne 0) { throw "Invalid source revision." }
+    & git -C $root archive --prefix=source/ --format=zip -o $tracked $tree -- . ':(exclude)site/assets/alpha-video.mp4'
     if ($LASTEXITCODE -ne 0) { throw "Git could not create the source snapshot." }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($tracked, $stage)
     Remove-Item -LiteralPath $tracked
     $source = Join-Path $stage "source"
+    $code = Join-Path $source "profiles/p2_common/tools/SetupLauncher.cs"
+    & $compiler /nologo /target:winexe /platform:x64 /optimize+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$launcher" $code
+    if ($LASTEXITCODE -ne 0) { throw "The Windows setup launcher failed to compile." }
     Copy-Item -LiteralPath (Join-Path $source "profiles/p2_common/WINDOWS_SETUP.md") -Destination (Join-Path $stage "Start here.md")
     $forbidden = Get-ChildItem -LiteralPath $source -Recurse -Force -File | Where-Object {
         $_.Extension -in @(".iso", ".cso", ".elf", ".edat", ".sav", ".pbp", ".prx", ".mp4") -or

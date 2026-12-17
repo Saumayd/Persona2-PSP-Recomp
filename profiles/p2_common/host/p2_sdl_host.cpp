@@ -1247,6 +1247,16 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
         skip_auto_save_ = true;
     }
 
+    if (std::getenv("P2_SAFE_VIDEO")) {
+        settings_.shader_preset = 0;
+        settings_.texture_filter = 0;
+        settings_.frame_gen = 0;
+        settings_.hd_textures = false;
+        settings_.xbrz_scale = 0;
+        settings_.internal_scale = 1;
+        settings_.fullscreen = false;
+        settings_.resolution_index = 1;
+    }
     const auto &preset = kResolutions[static_cast<std::size_t>(settings_.resolution_index)];
 #if defined(P2_ANDROID_APP)
     const auto flags = SDL_WINDOW_FULLSCREEN;

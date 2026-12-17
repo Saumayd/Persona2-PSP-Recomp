@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -323,6 +324,7 @@ struct AtracTrack {
 };
 
 struct AtracSlot {
+    std::ifstream replacement;
     AtracTrack track;
     std::uint32_t buffer{};
     std::uint32_t buffer_size{};
@@ -346,6 +348,7 @@ struct AtracSlot {
 };
 
 struct CodecState {
+    std::filesystem::path music_dir;
     std::array<std::unique_ptr<AtracSlot>, kMaxAtracIds> atrac{};
     std::map<std::uint32_t, std::unique_ptr<MpegState>> mpeg_instances{};
     std::uint32_t pending_mpeg_packets{};
@@ -680,6 +683,20 @@ void register_sas_core(HleRegistrar &hle) {
 
 #if defined(P2_HAS_FFMPEG)
 void init_atrac_decoder(AtracSlot &slot) {
+    // Bind the replacement on open and on savestate restore. Keep the original
+    // decoder running so a short read can fall back without a discontinuity.
+    if (!codecs().music_dir.empty() && slot.stream_bytes.size() >= 512 &&
+        slot.track.sample_rate == 44100 && slot.track.channels == 2 && slot.track.end_sample > 0) {
+        std::uint64_t key = 14695981039346656037ull;
+        for (std::size_t i = 0; i < 512; ++i) key = (key ^ slot.stream_bytes[i]) * 1099511628211ull;
+        const auto path = codecs().music_dir / (std::to_string(key) + ".s16le");
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(path, ec) &&
+            std::filesystem::file_size(path, ec) == static_cast<std::uint64_t>(slot.track.end_sample) * 4) {
+            slot.replacement.open(path, std::ios::binary);
+            if (slot.replacement && trace_atrac()) std::cerr << "[atrac] HQ music " << key << "\n";
+        }
+    }
     const AVCodecID codec_id = slot.track.format == 0xFFFEu ? AV_CODEC_ID_ATRAC3P : AV_CODEC_ID_ATRAC3;
     const AVCodec *codec = avcodec_find_decoder(codec_id);
     if (codec == nullptr) return;
@@ -1120,6 +1137,18 @@ void register_atrac(HleRegistrar &hle) {
             decoded_ok = decode_atrac_packet(*slot, std::span<const std::uint8_t>(slot->stream_bytes).subspan(pkt_off, blk),
                 pcm_scratch.data(), samples);
         }
+        if (slot->replacement.is_open() && slot->position >= 0) {
+            auto &music = slot->replacement;
+            const auto offset = static_cast<std::streamoff>(slot->position) * 4;
+            if (music.tellg() != offset) music.seekg(offset);
+            std::array<std::int16_t, kAtrac3PlusSamplesPerFrame * 2> block;
+            if (music.read(reinterpret_cast<char *>(block.data()), samples * 4u)) {
+                std::copy_n(block.begin(), samples * 2u, pcm_scratch.begin());
+                decoded_ok = true;
+            } else {
+                music.close();
+            }
+        }
 #endif
         if (out_addr != 0u) {
             if (decoded_ok) {
@@ -1490,7 +1519,10 @@ void register_mpeg(HleRegistrar &hle) {
 
 } // namespace
 
-void register_audio_codecs(HleRegistrar &hle) {
+void register_audio_codecs(HleRegistrar &hle, const std::filesystem::path &game_dir) {
+    std::error_code ec;
+    const auto music = game_dir / "mods" / "hq-audio";
+    codecs().music_dir = std::filesystem::is_directory(music, ec) ? music : std::filesystem::path{};
     register_sas_core(hle);
     register_atrac(hle);
     register_mpeg(hle);
