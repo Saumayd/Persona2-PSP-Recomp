@@ -1,5 +1,20 @@
 # Persona 2 PSP Recompiler for Windows
 
+### Optional Innocent Sin restoration
+
+Choose the North American PSP ISO (ULUS-10584), then select **Uncensored
+(JP PS1 BIN)**. In the file picker, choose your unmodified Japanese PS1
+Innocent Sin (SLPS-02100) single-track BIN. Extract the BIN first if
+archived. The CUE, fan translations and later PS1 revisions are unsupported.
+Turn the checkbox off and back on to choose another BIN.
+
+Select your save folder if you want to import progress. Choose **Build game**.
+Setup creates a separate build for this selection and leaves both discs intact.
+The patch restores 41 story name references, two battle speaker labels, the
+original portrait and symbols in four map events. It preserves the English
+localization and uses the PS1 artwork at its original level of detail.
+For the original artwork, leave optional texture packs off during comparison.
+
 ### Updating to the Windows v1.2 graphics fix
 
 Extract this ZIP into a **new folder**. Open the new launcher and choose

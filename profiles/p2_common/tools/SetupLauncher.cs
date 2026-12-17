@@ -25,6 +25,7 @@ internal sealed class SetupLauncher : Form
     private readonly TextBox saves = new TextBox();
     private string decryptScript = "";
     private string decryptPython = "";
+    private string psxBin = "";
     private readonly TextBox log = new TextBox();
     private readonly Label status = new Label();
     private readonly ProgressBar progress = new ProgressBar();
@@ -151,6 +152,7 @@ internal sealed class SetupLauncher : Form
         form.Controls.Add(new Label { Text = "Optional patches", AutoSize = true, Font = new Font(Font, FontStyle.Bold) });
         var choices = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 104, BackColor = PanelColor, Padding = new Padding(8), AutoScroll = true };
         AddPatch(choices, "french", "French translation (beta)", "ULES01557");
+        AddPatch(choices, "uncensored", "Uncensored (JP PS1 BIN)", "ULUS10584");
         AddPatch(choices, "undub", "Japanese voices (undub)", "ULUS10584");
         AddPatch(choices, "theatre", "Climax Theatre", "ULUS10584|ULES01557");
         AddPatch(choices, "is-hd", "HD interface", "ULUS10584");
@@ -283,6 +285,20 @@ internal sealed class SetupLauncher : Form
     private void AddPatch(FlowLayoutPanel panel, string key, string label, string supported)
     {
         var patch = new CheckBox { Name = key, Text = label, Tag = supported, Width = 222, Height = 28, Margin = new Padding(3, 0, 3, 0) };
+        if (key == "uncensored")
+        {
+            patch.CheckedChanged += delegate {
+                psxBin = "";
+                if (!patch.Checked) return;
+                using (var dialog = new OpenFileDialog {
+                    Title = "Choose the original Japanese Innocent Sin PS1 BIN (SLPS-02100)",
+                    Filter = "PS1 raw disc image (*.bin)|*.bin" })
+                {
+                    if (dialog.ShowDialog(this) == DialogResult.OK) psxBin = dialog.FileName;
+                    else patch.Checked = false;
+                }
+            };
+        }
         if (key == "french" || key == "theatre")
         {
             patch.CheckedChanged += delegate {
@@ -378,6 +394,7 @@ internal sealed class SetupLauncher : Form
         string arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " +
             Quote(Bootstrap) + " -Dump " + Quote(dump.Text);
         if (saves.Text.Length != 0) arguments += " -Saves " + Quote(saves.Text);
+        if (selected.Contains("uncensored")) arguments += " -PsxBin " + Quote(psxBin);
         if (decryptScript.Length != 0)
             arguments += " -PythonDecryptScript " + Quote(decryptScript) + " -PythonDecryptInterpreter " + Quote(decryptPython);
         if (selected.Count != 0) arguments += " -Patches " + Quote(string.Join(",", selected.ToArray()));
