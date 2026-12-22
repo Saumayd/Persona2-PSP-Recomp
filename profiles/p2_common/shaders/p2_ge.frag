@@ -8,6 +8,7 @@ layout(set = 3, binding = 0) uniform GeFragConstants {
     uvec4 flags0; // x: has_tex, y: tex_func, z: alpha_from_tex, w: clear_mode
     uvec4 flags1; // x: alpha_test_enabled, y: alpha_func, z: alpha_ref, w: alpha_mask
     vec4 tex_xform;
+    uvec4 flags2; // x: SourceScale, y: double the alpha output
 };
 
 layout(location = 0) out vec4 out_target;
@@ -65,6 +66,15 @@ void main() {
             if (!alpha_passes(flags1.y, a_u8, flags1.z, flags1.w)) discard;
         }
     }
+
+    // Source factors the blend unit lacks; the alpha feeds the destination factor.
+    float src_alpha = clamp(out_col.a, 0.0, 1.0);
+    float double_alpha = min(src_alpha * 2.0, 1.0);
+    if (flags2.x == 1u) out_col.rgb *= src_alpha * 2.0;
+    else if (flags2.x == 2u) out_col.rgb *= 1.0 - double_alpha;
+    else if (flags2.x == 3u) out_col.rgb *= src_alpha;
+    else if (flags2.x == 4u) out_col.rgb *= 1.0 - src_alpha;
+    if (flags2.y != 0u) out_col.a = double_alpha;
 
     out_target = clamp(out_col, 0.0, 1.0);
 }

@@ -498,6 +498,8 @@ std::uint64_t texture_key(const GuestMemory &memory, const TextureState &texture
     if (indexed) {
         mix(texture.clut_address);
         mix(texture.clut_format);
+        mix(static_cast<std::uint64_t>(texture.clut_shift) << 16u | texture.clut_mask);
+        mix(texture.clut_offset);
     }
     const std::uint32_t bits = bits_per_texel(texture.format);
     // DXT1 blocks hold half a byte per texel, DXT3 and DXT5 blocks a byte.
@@ -537,8 +539,31 @@ std::uint64_t texture_key(const GuestMemory &memory, const TextureState &texture
             mix(memory.load32(texture.address + offset));
         }
     }
-    if (indexed && texture.clut_address != 0u && memory.contains(texture.clut_address, 4u))
-        mix(memory.load32(texture.clut_address));
+    if (indexed && texture.clut_address != 0u) {
+        // Every palette entry the texture can reach. The game recolours sprites
+        // by rewriting the palette in place, and entry 0 is usually the
+        // transparent one, which stays the same.
+        const std::uint32_t highest_index = bits >= 32u ? 0xFFFFFFFFu : (1u << bits) - 1u;
+        const std::uint32_t first = texture.clut_offset << 4u;
+        const std::uint32_t last = first | ((highest_index >> texture.clut_shift) & texture.clut_mask);
+        const std::uint32_t entry_bytes = texture.clut_format == 3u ? 4u : 2u;
+        const std::uint32_t begin = texture.clut_address + first * entry_bytes;
+        const std::uint32_t bytes = (last - first + 1u) * entry_bytes;
+        if (const std::uint8_t *palette = memory.raw_pointer(begin, bytes)) {
+            std::uint32_t offset = 0;
+            for (; offset + 8u <= bytes; offset += 8u) {
+                std::uint64_t word{};
+                std::memcpy(&word, palette + offset, sizeof(word));
+                mix(word);
+            }
+            for (; offset < bytes; ++offset) mix(palette[offset]);
+        } else {
+            for (std::uint32_t offset = 0; offset < bytes; offset += 2u) {
+                if (!memory.contains(begin + offset, 2u)) break;
+                mix(memory.load16(begin + offset));
+            }
+        }
+    }
     return key;
 }
 
