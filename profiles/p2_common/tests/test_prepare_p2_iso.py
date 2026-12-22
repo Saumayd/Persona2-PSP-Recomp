@@ -65,6 +65,7 @@ class SetupTests(unittest.TestCase):
     def test_import_both_profiles_and_skip_occupied_slot(self):
         for profile, folder_name, data_file in (
             ("p2is", "ULUS105840000", "P2PTUMI.SAV"),
+            ("p2is", "ULES015570000", "P2PTUMI.SAV"),
             ("p2ep", "ULJM060810000", "P2PBATU.SAV"),
         ):
             folder = self.root / "stick" / "PSP" / "SAVEDATA" / folder_name
@@ -126,7 +127,7 @@ class SetupTests(unittest.TestCase):
         make_iso(translated, "ULES-01557", b"translated")
         cache = self.root / "Downloads"
         cache.mkdir()
-        delta = cache / "P2IS_FR_Beta_v.0.3.4.xdelta"
+        delta = cache / "P2IS_FR_v1.2.1.xdelta"
         subprocess.run([xdelta3, "-e", "-s", str(base), str(translated), str(delta)], check=True)
         original = prep.sha256_file(base)
         args = SimpleNamespace(work=self.root, dump=base, xdelta=xdelta3,

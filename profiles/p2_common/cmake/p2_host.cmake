@@ -24,6 +24,16 @@ if(PSPRECOMP_BUILD_TESTS AND PSPRECOMP_BUILD_PROFILE_TESTS)
     target_include_directories(p2_cheats_tests PRIVATE "${P2_COMMON_HOST_DIR}")
     target_link_libraries(p2_cheats_tests PRIVATE psprecomp_core)
     add_test(NAME p2_cheats_tests COMMAND p2_cheats_tests)
+    add_executable(p2_texture_pack_tests
+        "${P2_COMMON_HOST_DIR}/../tests/texture_pack_tests.cpp"
+        "${P2_COMMON_HOST_DIR}/p2_texture_pack.cpp"
+        "${P2_COMMON_HOST_DIR}/p2_ge_state.cpp")
+    target_include_directories(p2_texture_pack_tests PRIVATE "${P2_COMMON_HOST_DIR}")
+    target_link_libraries(p2_texture_pack_tests PRIVATE psprecomp_core)
+    if(WIN32)
+        target_link_libraries(p2_texture_pack_tests PRIVATE windowscodecs ole32)
+    endif()
+    add_test(NAME p2_texture_pack_tests COMMAND p2_texture_pack_tests)
     add_executable(p2_savestate_tests
         "${P2_COMMON_HOST_DIR}/../tests/savestate_tests.cpp"
         "${P2_COMMON_HOST_DIR}/p2_savestate.cpp"

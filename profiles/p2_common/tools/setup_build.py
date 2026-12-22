@@ -215,7 +215,7 @@ def prepare_game(args, profile: str, options: set[str], game: Path, digest: str,
             if args.xdelta is None:
                 raise ValueError("The Innocent Sin French translation requires xdelta3.")
             progress(24, "Downloading and applying the Innocent Sin French translation")
-            patch = verified_download(cache, "is_french", "P2IS_FR_Beta_v.0.3.4.xdelta")
+            patch = verified_download(cache, "is_french", "P2IS_FR_v1.2.1.xdelta")
             patched = root / "french.iso"
             try:
                 run([args.xdelta, "-d", "-s", dump, patch, patched], timeout=300)
