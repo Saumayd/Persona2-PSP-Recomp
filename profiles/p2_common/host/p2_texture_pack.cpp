@@ -323,6 +323,7 @@ void TexturePackManager::initialize(const std::string &game_title, const std::fi
         scan_directory_root(dir);
         if (game_title.find("Innocent Sin") != std::string::npos) {
             scan_directory_root(dir / "ULUS10584");
+            scan_directory_root(dir / "ULES01557");
         } else if (game_title.find("Eternal Punishment") != std::string::npos) {
             scan_directory_root(dir / "NPJH50581");
             scan_directory_root(dir / "ULUS10585");
