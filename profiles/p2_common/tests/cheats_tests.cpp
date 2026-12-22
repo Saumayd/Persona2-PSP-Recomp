@@ -63,6 +63,42 @@ void test_p2is_builtins() {
     require(mem.load32(0x08E69810u) == 8000u, "IS Quick EXP stays idempotent within same battle reward");
 }
 
+// The European data segment starts 0x240 bytes higher. Built-in cheats must follow it and leave the USA
+// addresses alone: on this edition they belong to unrelated game data.
+void test_p2is_european_layout() {
+    constexpr std::uint32_t kShift = 0x240u;
+    psprecomp::GuestMemory mem(64u * 1024u * 1024u);
+    CheatEngine engine;
+    // The Innocent Sin profile passes the USA disc ID for every edition.
+    engine.configure({}, {}, "ULUS-10584", 0x08BD5BC0u + kShift);
+
+    for (const std::uint32_t party : {0x08E3CA6Cu, 0x08E3CA6Cu + kShift}) {
+        mem.store32(party, 17u);
+        mem.store16(party + 16u, 120u);
+        mem.store16(party + 18u, 450u);
+    }
+    mem.store32(0x08E3AC2Cu, 500u);
+    mem.store32(0x08E69810u, 1000u);
+    mem.store32(0x08E69810u + kShift, 1000u);
+    mem.store32(0x08E36BF4u + kShift, 0x1234u);
+    mem.store8(0x08E3AC35u + kShift, 3u);
+
+    engine.builtins().inf_hp = true;
+    engine.builtins().no_encounters = true;
+    engine.builtins().quick_exp = true;
+    engine.builtins().max_money = true;
+    engine.builtins().inf_held_items = true;
+    engine.apply(mem);
+
+    require(mem.load16(0x08E3CA6Cu + kShift + 16u) == 450u, "EU Inf HP refills the party");
+    require(mem.load32(0x08E3AC2Cu + kShift) == 99999999u, "EU Max Money sets Yen");
+    require(mem.load32(0x08E69810u + kShift) == 8000u, "EU Quick EXP multiplies the reward");
+    require(mem.load32(0x08E36BF4u + kShift) == 0u, "EU No Encounters resets the gauge");
+    require(mem.load8(0x08E3AC35u + kShift) == 99u, "EU Inf Held Items tops up the owned slot");
+    require(mem.load16(0x08E3CA6Cu + 16u) == 120u && mem.load32(0x08E3AC2Cu) == 500u &&
+            mem.load32(0x08E69810u) == 1000u, "EU cheats leave the USA addresses untouched");
+}
+
 void test_p2ep_builtins() {
     psprecomp::GuestMemory mem(64u * 1024u * 1024u);
     CheatEngine engine;
@@ -164,6 +200,7 @@ void test_cwcheat_parser_opcodes_and_discovery() {
 int main() {
     try {
         test_p2is_builtins();
+        test_p2is_european_layout();
         test_p2ep_builtins();
         test_cwcheat_parser_opcodes_and_discovery();
     } catch (const std::exception &e) {
