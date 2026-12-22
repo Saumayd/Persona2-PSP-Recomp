@@ -1,3 +1,4 @@
+import struct
 import sys
 import tempfile
 import unittest
@@ -89,6 +90,20 @@ class SetupBuildTests(unittest.TestCase):
         self.assertEqual(saved.read_bytes(), b"new progress")
         with self.assertRaisesRegex(ValueError, "No matching"):
             setup.import_player_saves(source, destination, "p2ep", None)
+
+    def test_european_saves_import_from_an_earlier_build(self):
+        # French builds use the European disc; updating the patch creates a new game folder.
+        for name, metadata in (("ULES015570000", ".p2_meta.txt"), ("ULES015570001", "PARAM.SFO")):
+            with self.subTest(metadata=metadata):
+                old = self.home / name
+                source = old / "game/ms0/PSP/SAVEDATA" / name
+                source.mkdir(parents=True)
+                (source / metadata).write_bytes(b"demo" if metadata == ".p2_meta.txt"
+                                                else b"\0PSF" + struct.pack("<4I", 0x101, 20, 20, 0))
+                (source / "P2PTUMI.SAV").write_bytes(b"progress")
+                destination = self.home / "new"
+                setup.import_player_saves(old, destination, "p2is", None)
+                self.assertEqual((destination / name / "P2PTUMI.SAV").read_bytes(), b"progress")
 
     def test_corrupt_download_does_not_replace_existing_file(self):
         cached = self.home / "patch.zip"

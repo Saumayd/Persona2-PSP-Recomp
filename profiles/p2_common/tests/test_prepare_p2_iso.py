@@ -65,6 +65,7 @@ class SetupTests(unittest.TestCase):
     def test_import_both_profiles_and_skip_occupied_slot(self):
         for profile, folder_name, data_file in (
             ("p2is", "ULUS105840000", "P2PTUMI.SAV"),
+            ("p2is", "ULES015570000", "P2PTUMI.SAV"),
             ("p2ep", "ULJM060810000", "P2PBATU.SAV"),
         ):
             folder = self.root / "stick" / "PSP" / "SAVEDATA" / folder_name
