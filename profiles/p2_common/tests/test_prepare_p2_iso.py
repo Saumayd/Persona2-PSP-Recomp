@@ -126,7 +126,7 @@ class SetupTests(unittest.TestCase):
         make_iso(translated, "ULES-01557", b"translated")
         cache = self.root / "Downloads"
         cache.mkdir()
-        delta = cache / "P2IS_FR_Beta_v.0.3.4.xdelta"
+        delta = cache / "P2IS_FR_v1.2.1.xdelta"
         subprocess.run([xdelta3, "-e", "-s", str(base), str(translated), str(delta)], check=True)
         original = prep.sha256_file(base)
         args = SimpleNamespace(work=self.root, dump=base, xdelta=xdelta3,
