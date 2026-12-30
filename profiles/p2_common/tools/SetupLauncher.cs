@@ -151,7 +151,7 @@ internal sealed class SetupLauncher : Form
         form.Controls.Add(decryptor);
         form.Controls.Add(new Label { Text = "Optional patches", AutoSize = true, Font = new Font(Font, FontStyle.Bold) });
         var choices = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 104, BackColor = PanelColor, Padding = new Padding(8), AutoScroll = true };
-        AddPatch(choices, "french", "French translation (beta)", "ULES01557");
+        AddPatch(choices, "french", "French translation", "ULES01557");
         AddPatch(choices, "uncensored", "Uncensored (JP PS1 BIN)", "ULUS10584");
         AddPatch(choices, "undub", "Japanese voices (undub)", "ULUS10584");
         AddPatch(choices, "theatre", "Climax Theatre", "ULUS10584|ULES01557");
