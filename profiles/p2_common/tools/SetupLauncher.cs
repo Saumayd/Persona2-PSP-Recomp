@@ -17,9 +17,24 @@ internal sealed class SetupLauncher : Form
     private static readonly string Work = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Persona2Recompiler");
     private static readonly Color Background = Color.FromArgb(20, 24, 33);
     private static readonly Color PanelColor = Color.FromArgb(32, 39, 53);
+    private static readonly Color CardEnabled = Color.FromArgb(38, 46, 62);
+    private static readonly Color CardDisabled = Color.FromArgb(26, 31, 43);
     private static readonly Color Foreground = Color.FromArgb(240, 242, 248);
     private static readonly Color Secondary = Color.FromArgb(184, 195, 212);
+    private static readonly Color Muted = Color.FromArgb(142, 154, 174);
     private static readonly Color Accent = Color.FromArgb(233, 191, 117);
+
+    private sealed class PatchOption
+    {
+        public string Key;
+        public string Description;
+        public string Supported;
+        public bool Compatible;
+        public Panel Card;
+        public CheckBox Check;
+        public Label Title;
+        public Label Detail;
+    }
 
     private readonly TextBox dump = new TextBox();
     private readonly TextBox saves = new TextBox();
@@ -28,14 +43,18 @@ internal sealed class SetupLauncher : Form
     private string psxBin = "";
     private readonly TextBox log = new TextBox();
     private readonly Label status = new Label();
+    private readonly Label patchHint = new Label();
+    private readonly FlowLayoutPanel choices = new FlowLayoutPanel();
     private readonly ProgressBar progress = new ProgressBar();
     private readonly Button build = new Button();
     private readonly Button play = new Button();
     private readonly Button video = new Button();
+    private readonly Font patchTitleFont;
+    private readonly Font patchDetailFont;
     private string stage, firstError;
     private bool cancelled;
     private readonly List<Button> inputButtons = new List<Button>();
-    private readonly List<CheckBox> patches = new List<CheckBox>();
+    private readonly List<PatchOption> patches = new List<PatchOption>();
     private string profile = "";
     private string disc = "";
     private Process worker;
@@ -83,9 +102,11 @@ internal sealed class SetupLauncher : Form
         BackColor = Background;
         ForeColor = Foreground;
         Font = new Font("Segoe UI", 10);
+        patchTitleFont = new Font(Font, FontStyle.Bold);
+        patchDetailFont = new Font(Font.FontFamily, 9f);
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(820, 745);
-        ClientSize = new Size(930, 720);
+        ClientSize = new Size(940, 760);
         AutoScaleMode = AutoScaleMode.Dpi;
 
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(25), ColumnCount = 2, RowCount = 2 };
@@ -127,8 +148,15 @@ internal sealed class SetupLauncher : Form
             Text = "Choose a memory-stick copy to import PSP saves and any original Climax Theatre quests.",
             AutoSize = true, Dock = DockStyle.Top, ForeColor = Secondary, Margin = new Padding(0, 0, 0, 12)
         });
+        var toolsRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 38, Margin = new Padding(0, 0, 0, 2) };
+        var clearSaves = new Button();
+        ConfigureButton(clearSaves, "Clear saves", 112, false);
+        clearSaves.Margin = new Padding(0, 0, 10, 0);
+        clearSaves.Click += delegate { saves.Clear(); };
+        inputButtons.Add(clearSaves);
         var decryptor = new Button();
         ConfigureButton(decryptor, "Decryptor: pspdecrypt (default)", 300, false);
+        decryptor.Margin = new Padding(0);
         var decryptOptions = new ContextMenuStrip();
         decryptOptions.Items.Add("Use pspdecrypt (default)", null, delegate {
             decryptScript = "";
@@ -148,21 +176,48 @@ internal sealed class SetupLauncher : Form
         });
         decryptor.Click += delegate { decryptOptions.Show(decryptor, 0, decryptor.Height); };
         inputButtons.Add(decryptor);
-        form.Controls.Add(decryptor);
+        toolsRow.Controls.Add(clearSaves);
+        toolsRow.Controls.Add(decryptor);
+        form.Controls.Add(toolsRow);
         form.Controls.Add(new Label { Text = "Optional patches", AutoSize = true, Font = new Font(Font, FontStyle.Bold) });
-        var choices = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 104, BackColor = PanelColor, Padding = new Padding(8), AutoScroll = true };
-        AddPatch(choices, "french", "French translation (beta)", "ULES01557");
-        AddPatch(choices, "uncensored", "Uncensored (JP PS1 BIN)", "ULUS10584");
-        AddPatch(choices, "undub", "Japanese voices (undub)", "ULUS10584");
-        AddPatch(choices, "theatre", "Climax Theatre", "ULUS10584|ULES01557");
-        AddPatch(choices, "is-hd", "HD interface", "ULUS10584");
-        AddPatch(choices, "portraits", "Upscaled portraits", "ULUS10584");
-        AddPatch(choices, "is-prompts", "Xbox button prompts", "ULUS10584");
-        AddPatch(choices, "english", "English translation", "NPJH50581");
-        AddPatch(choices, "ep-hd", "PPSSPP HD textures", "p2ep");
-        AddPatch(choices, "ep-prompts", "Xbox button prompts", "p2ep");
-        AddPatch(choices, "ep-opening", "Restored opening", "p2ep");
-        AddPatch(choices, "autosave", "Auto-Save & Quick-Resume", "p2is|p2ep");
+        patchHint.AutoSize = true;
+        patchHint.Dock = DockStyle.Top;
+        patchHint.ForeColor = Secondary;
+        patchHint.Font = patchDetailFont;
+        patchHint.Margin = new Padding(0, 0, 0, 4);
+        form.Controls.Add(patchHint);
+        choices.Dock = DockStyle.Top;
+        choices.Height = 220;
+        choices.BackColor = PanelColor;
+        choices.Padding = new Padding(6);
+        choices.AutoScroll = true;
+        choices.FlowDirection = FlowDirection.TopDown;
+        choices.WrapContents = false;
+        choices.ClientSizeChanged += delegate { LayoutPatchCards(); };
+        AddPatch(choices, "french", "French translation (beta)", "ULES01557",
+            "Translates the game into French (Grimoire du C\u0153ur). Build separately from Climax Theatre.");
+        AddPatch(choices, "uncensored", "Uncensored (JP PS1 BIN)", "ULUS10584",
+            "Restores censored dialogue, labels, symbols and one portrait from your Japanese PS1 disc (SLPS-02100).");
+        AddPatch(choices, "undub", "Japanese voices (undub)", "ULUS10584",
+            "Replaces English voice acting with the original Japanese audio.");
+        AddPatch(choices, "theatre", "Climax Theatre", "ULUS10584|ULES01557",
+            "Enables the Climax Theatre DLC quests (supply NPJH50329 quest files for Imported Films). Build separately from French.");
+        AddPatch(choices, "is-hd", "HD interface", "ULUS10584|ULES01557",
+            "Installs Karasu's GameBanana HD UI texture pack. Adds the French add-on when French translation is checked.");
+        AddPatch(choices, "portraits", "Upscaled portraits", "ULUS10584",
+            "Installs HD UI Portrait Edits over the HD interface pack (enables HD interface automatically).");
+        AddPatch(choices, "is-prompts", "Xbox button prompts", "ULUS10584",
+            "Replaces PSP button icons with Xbox glyphs (select PSP Original prompt style in F1 to display them).");
+        AddPatch(choices, "english", "English translation", "NPJH50581",
+            "Applies the fan English translation patch to a clean Japanese Eternal Punishment ISO.");
+        AddPatch(choices, "ep-hd", "PPSSPP HD textures", "p2ep",
+            "Installs the community UI Upscale v0.50 texture pack for Eternal Punishment.");
+        AddPatch(choices, "ep-prompts", "Xbox button prompts", "p2ep",
+            "Replaces PSP button icons with Xbox glyphs (select PSP Original prompt style in F1 to display them).");
+        AddPatch(choices, "ep-opening", "Restored opening", "p2ep",
+            "Installs the HD opening movie patch for Eternal Punishment.");
+        AddPatch(choices, "autosave", "Auto-Save & Quick-Resume", "p2is|p2ep",
+            "Enables periodic auto-saves, quick-save (F5) and quick-load (F9).");
         form.Controls.Add(choices);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 51, Padding = new Padding(0, 5, 0, 1) };
         ConfigureButton(build, "Build game", 108, true);
@@ -202,8 +257,8 @@ internal sealed class SetupLauncher : Form
         log.BackColor = PanelColor;
         log.ForeColor = Secondary;
         log.BorderStyle = BorderStyle.None;
-        log.Height = 72;
-        log.Margin = new Padding(0, 10, 0, 0);
+        log.Height = 62;
+        log.Margin = new Padding(0, 6, 0, 0);
         log.Dock = DockStyle.Top;
         form.Controls.Add(log);
         RefreshPatches();
@@ -272,19 +327,46 @@ internal sealed class SetupLauncher : Form
         inputButtons.Add(button);
         line.Controls.Add(button, 1, 0);
         form.Controls.Add(line);
-        if (field == saves)
+    }
+
+    private static string RequirementText(string supported)
+    {
+        switch (supported)
         {
-            var clear = new Button();
-            ConfigureButton(clear, "Clear saves", 112, false);
-            clear.Click += delegate { saves.Clear(); };
-            inputButtons.Add(clear);
-            form.Controls.Add(clear);
+            case "ULES01557": return "Requires the European version (ULES-01557).";
+            case "ULUS10584": return "Requires the American version (ULUS-10584).";
+            case "ULUS10584|ULES01557": return "Requires the American or European version (ULUS-10584 / ULES-01557).";
+            case "NPJH50581": return "Requires Japanese Eternal Punishment (NPJH-50581).";
+            case "p2ep": return "Requires Eternal Punishment (NPJH-50581 or ULJM-06081).";
+            default: return "Works with Innocent Sin and Eternal Punishment.";
         }
     }
 
-    private void AddPatch(FlowLayoutPanel panel, string key, string label, string supported)
+    private void AddPatch(FlowLayoutPanel panel, string key, string label, string supported, string description)
     {
-        var patch = new CheckBox { Name = key, Text = label, Tag = supported, Width = 222, Height = 28, Margin = new Padding(3, 0, 3, 0) };
+        var card = new Panel { BackColor = CardDisabled, Margin = new Padding(2, 1, 2, 3), Width = 460, Height = 52 };
+        var patch = new CheckBox {
+            Name = key, Text = "", Tag = supported, Left = 8, Top = 5, Width = 18, Height = 18
+        };
+        // Separate label keeps disabled titles crisp on dark panels instead of WinForms' embossed gray text.
+        var title = new Label {
+            Text = label, Font = patchTitleFont, ForeColor = Foreground,
+            Left = 28, Top = 4, Height = 20, AutoEllipsis = true, UseMnemonic = false
+        };
+        var detail = new Label {
+            Text = description, Font = patchDetailFont, ForeColor = Secondary,
+            Left = 28, Top = 23, AutoSize = true, UseMnemonic = false
+        };
+        title.Click += delegate {
+            if (patch.Enabled) patch.Checked = !patch.Checked;
+        };
+        card.Controls.Add(patch);
+        card.Controls.Add(title);
+        card.Controls.Add(detail);
+        var option = new PatchOption {
+            Key = key, Description = description, Supported = supported,
+            Card = card, Check = patch, Title = title, Detail = detail
+        };
         if (key == "uncensored")
         {
             patch.CheckedChanged += delegate {
@@ -302,25 +384,79 @@ internal sealed class SetupLauncher : Form
         if (key == "french" || key == "theatre")
         {
             patch.CheckedChanged += delegate {
-                if (!patch.Checked) return;
-                string conflicting = key == "french" ? "theatre" : "french";
-                foreach (CheckBox other in patches)
-                    if (other.Name == conflicting) other.Checked = false;
+                if (patch.Checked)
+                {
+                    string conflicting = key == "french" ? "theatre" : "french";
+                    foreach (PatchOption other in patches)
+                        if (other.Key == conflicting) other.Check.Checked = false;
+                }
+                if (key == "french") RefreshPatches();
             };
         }
-        patches.Add(patch);
-        panel.Controls.Add(patch);
+        patches.Add(option);
+        panel.Controls.Add(card);
+    }
+
+    private void LayoutPatchCards()
+    {
+        int innerWidth = Math.Max(340, choices.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 14);
+        choices.SuspendLayout();
+        foreach (PatchOption option in patches)
+        {
+            option.Card.Width = innerWidth;
+            option.Title.Width = Math.Max(220, innerWidth - 36);
+            option.Detail.MaximumSize = new Size(Math.Max(220, innerWidth - 36), 0);
+            option.Detail.Top = option.Title.Bottom;
+            option.Card.Height = option.Detail.Bottom + 5;
+        }
+        choices.ResumeLayout(true);
+    }
+
+    private bool IsPatchChecked(string key)
+    {
+        foreach (PatchOption option in patches)
+            if (option.Key == key) return option.Check.Checked;
+        return false;
     }
 
     private void RefreshPatches()
     {
-        foreach (CheckBox patch in patches)
+        bool hasIso = profile != "";
+        patchHint.Text = hasIso
+            ? "Enabled patches match " + disc + " (" + (profile == "p2is" ? "Innocent Sin" : "Eternal Punishment") + "). Unavailable patches show why."
+            : "Choose a PSP ISO above to unlock compatible patches. All options are listed below.";
+
+        bool frenchSelected = IsPatchChecked("french");
+        var compatible = new List<PatchOption>();
+        var incompatible = new List<PatchOption>();
+        foreach (PatchOption option in patches)
         {
-            string[] tags = ((string)patch.Tag).Split('|');
-            patch.Visible = (Array.IndexOf(tags, disc) >= 0 || Array.IndexOf(tags, profile) >= 0) && profile != "";
-            patch.Enabled = worker == null;
+            string[] tags = option.Supported.Split('|');
+            option.Compatible = hasIso && (Array.IndexOf(tags, disc) >= 0 || Array.IndexOf(tags, profile) >= 0);
+            if (!option.Compatible) option.Check.Checked = false;
+            option.Check.Enabled = option.Compatible && worker == null;
+            option.Title.ForeColor = option.Compatible ? Foreground : Muted;
+            option.Title.Cursor = option.Check.Enabled ? Cursors.Hand : Cursors.Default;
+            option.Card.BackColor = option.Compatible ? CardEnabled : CardDisabled;
+            option.Detail.ForeColor = option.Compatible ? Secondary : Muted;
+            if (!hasIso)
+                option.Detail.Text = option.Description + Environment.NewLine + RequirementText(option.Supported);
+            else if (!option.Compatible)
+                option.Detail.Text = option.Description + Environment.NewLine + "Unavailable: " + RequirementText(option.Supported);
+            else if (option.Key == "is-hd" && disc == "ULES01557" && frenchSelected)
+                option.Detail.Text = "Installs Karasu's GameBanana HD UI texture pack and overlays the French HD add-on.";
+            else
+                option.Detail.Text = option.Description;
+            if (option.Compatible) compatible.Add(option);
+            else incompatible.Add(option);
         }
-        build.Enabled = profile != "" && worker == null;
+        choices.SuspendLayout();
+        int index = 0;
+        foreach (PatchOption option in compatible) choices.Controls.SetChildIndex(option.Card, index++);
+        foreach (PatchOption option in incompatible) choices.Controls.SetChildIndex(option.Card, index++);
+        choices.ResumeLayout(false);
+        LayoutPatchCards();
+        build.Enabled = hasIso && worker == null;
         play.Enabled = video.Enabled = worker == null && LastGame() != null;
     }
 
@@ -334,13 +470,13 @@ internal sealed class SetupLauncher : Form
         string result;
         profile = "";
         disc = "";
-        foreach (CheckBox patch in patches) patch.Checked = false;
+        foreach (PatchOption option in patches) option.Check.Checked = false;
         if (Inspect(dump.Text, out result))
         {
             disc = Regex.Match(result, @"disc_id=([A-Z0-9]+)").Groups[1].Value;
             profile = Regex.Match(result, @"profile=(p2is|p2ep)").Groups[1].Value;
             status.Text = (profile == "p2is" ? "Innocent Sin" : "Eternal Punishment") + "  /  " + disc;
-            foreach (CheckBox patch in patches) if (patch.Name == "autosave") patch.Checked = true;
+            foreach (PatchOption option in patches) if (option.Key == "autosave") option.Check.Checked = true;
         }
         else status.Text = "This ISO could not be recognized as a supported Persona 2 disc.";
         log.Text = result.Trim();
@@ -389,8 +525,8 @@ internal sealed class SetupLauncher : Form
     private void StartBuild(object sender, EventArgs e)
     {
         var selected = new List<string>();
-        foreach (CheckBox patch in patches)
-            if (patch.Visible && patch.Checked) selected.Add(patch.Name);
+        foreach (PatchOption option in patches)
+            if (option.Compatible && option.Check.Checked) selected.Add(option.Key);
         string arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " +
             Quote(Bootstrap) + " -Dump " + Quote(dump.Text);
         if (saves.Text.Length != 0) arguments += " -Saves " + Quote(saves.Text);
