@@ -19,7 +19,8 @@ struct HwGpuSettings {
     int xbrz_scale{0};     // TextureScalerMode: 0=Off, 2=2xBRZ, 3=3xBRZ, 4=4xBRZ, 5=MMPX2x, 6=Eagle2x
     int shader_preset{2};  // 0=Off, 1=FXAA, 2=Persona Vibrance, 3=CRT, 4=Bloom, 5=Cel Ink, 6=LCD, 7=Film, 8=CAS Sharpen
     int scaling_mode{0};   // 0=Aspect Fit, 1=Integer, 2=Stretch, 3=Zoom Fill (Crop)
-    int texture_filter{4}; // 0=Nearest, 1=Linear, 2=FSR1 Balanced, 3=FSR1 Ultra Crisp, 4=FSR3 Temporal
+    int texture_filter{4}; // 0=Nearest, 1=Linear, 2=FSR1 Balanced, 3=FSR1 Ultra Crisp, 4=FSR1 + Quality AA
+    int aa_mode{4};        // 0=Off, 1=FXAA Quality, 2=DLAA (Sharp), 3=MLAA (Morph), 4=SMAA 1x (Color Edge), 5=NFAA (Normal Filter)
     int prompt_style{0};   // 0=PSP/Off, 1=PlayStation, 2=Xbox, 3=Nintendo Switch
     bool hd_textures{true};
     bool vsync{true};
