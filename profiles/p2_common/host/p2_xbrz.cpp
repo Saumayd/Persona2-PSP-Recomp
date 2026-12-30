@@ -572,6 +572,11 @@ void upscale_texture_2d(const std::uint32_t *src, int width, int height, int mod
         out_width = width * 2;
         out_height = height * 2;
         break;
+    case TextureScalerMode::HdDetail2x:
+        upscale_hd_detail_2x(src, width, height, dst);
+        out_width = width * 2;
+        out_height = height * 2;
+        break;
     case TextureScalerMode::Off:
     default:
         dst.clear();
