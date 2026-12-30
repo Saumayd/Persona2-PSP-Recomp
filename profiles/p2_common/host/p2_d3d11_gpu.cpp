@@ -311,15 +311,17 @@ float2 estimate_mv(float2 uv, float2 rcp) {
 }
 
 float3 read_frame(float2 uv, float2 rcp) {
+    float3 res = sample_src(uv);
     if (out_info.w < 0.999f) {
         float t = out_info.w;
         if ((int)round(fsr_info.y) == 1) {
             float2 mv = estimate_mv(uv, rcp);
-            return lerp(sample_prev(uv + mv * t), sample_src(uv - mv * (1.0f - t)), t);
+            res = lerp(sample_prev(uv + mv * t), sample_src(uv - mv * (1.0f - t)), t);
+        } else {
+            res = lerp(sample_prev(uv), sample_src(uv), t);
         }
-        return lerp(sample_prev(uv), sample_src(uv), t);
     }
-    return sample_src(uv);
+    return res;
 }
 
 // Quality edge-search FXAA (cardinal + diagonal 3x3, second-derivative orientation, endpoint search).

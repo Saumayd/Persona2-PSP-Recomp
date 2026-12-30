@@ -97,7 +97,7 @@ internal sealed class SetupLauncher : Form
 
     private SetupLauncher(bool smoke)
     {
-        Text = "Persona 2 PSP Recompiler  •  Windows preview";
+        Text = "Persona 2 PSP Recompiler  •  v1.2";
         if (File.Exists(Inspector)) Icon = Icon.ExtractAssociatedIcon(Inspector);
         BackColor = Background;
         ForeColor = Foreground;
@@ -220,18 +220,22 @@ internal sealed class SetupLauncher : Form
             "Enables periodic auto-saves, quick-save (F5) and quick-load (F9).");
         form.Controls.Add(choices);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 51, Padding = new Padding(0, 5, 0, 1) };
-        ConfigureButton(build, "Build game", 108, true);
-        ConfigureButton(play, "Play last build", 115, false);
+        ConfigureButton(build, "Build game", 104, true);
+        ConfigureButton(play, "Play last build", 112, false);
+        var backup = new Button();
+        ConfigureButton(backup, "Backup saves", 108, false);
+        backup.Click += delegate { BackupSaves(); };
+        inputButtons.Add(backup);
         var folder = new Button();
-        ConfigureButton(folder, "Open folder", 116, false);
-        ConfigureButton(video, "Video test", 99, false);
+        ConfigureButton(folder, "Open folder", 104, false);
+        ConfigureButton(video, "Video test", 92, false);
         video.Click += delegate {
             var options = new ContextMenuStrip();
             options.Items.Add("Last build • Neutral Vulkan", null, delegate { OpenBuild(true, "P2_VULKAN"); });
             options.Items.Add("Last build • Software rendering", null, delegate { OpenBuild(true, "P2_SW_GPU"); });
             options.Show(video, 0, video.Height);
         };
-        actions.Controls.AddRange(new Control[] { build, play, video, folder });
+        actions.Controls.AddRange(new Control[] { build, play, video, backup, folder });
         build.Click += StartBuild;
         play.Click += delegate { OpenBuild(true); };
         folder.Click += delegate {
@@ -548,7 +552,7 @@ internal sealed class SetupLauncher : Form
             cancelled = false;
             stage = "Starting setup";
             firstError = null;
-            buildLog.WriteLine("Windows preview | " + disc + " | " + DateTime.Now.ToString("s"));
+            buildLog.WriteLine("Persona 2 Recompiler v1.2 | " + disc + " | " + DateTime.Now.ToString("s"));
             log.Clear();
             progress.Value = 0;
             status.Text = "Starting setup";
@@ -663,6 +667,42 @@ internal sealed class SetupLauncher : Form
         catch (ArgumentException) { return null; }
     }
 
+    private static void CopyDirectory(string sourceDir, string targetDir)
+    {
+        Directory.CreateDirectory(targetDir);
+        foreach (string file in Directory.GetFiles(sourceDir))
+            File.Copy(file, Path.Combine(targetDir, Path.GetFileName(file)), true);
+        foreach (string dir in Directory.GetDirectories(sourceDir))
+            CopyDirectory(dir, Path.Combine(targetDir, Path.GetFileName(dir)));
+    }
+
+    private void BackupSaves()
+    {
+        string exe = LastGame();
+        if (exe == null) { status.Text = "Build a game first before backing up saves."; return; }
+        string pspDir = Path.Combine(Path.GetDirectoryName(exe), "game", "ms0", "PSP");
+        string saveData = Path.Combine(pspDir, "SAVEDATA");
+        string autoSave = Path.Combine(pspDir, "AUTOSAVE");
+        if (!Directory.Exists(saveData) && !Directory.Exists(autoSave))
+        {
+            status.Text = "No SAVEDATA or AUTOSAVE folder found in the last build yet.";
+            return;
+        }
+        using (var dialog = new FolderBrowserDialog { Description = "Choose where to save a backup copy of your Persona 2 saves." })
+        {
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            string dest = Path.Combine(dialog.SelectedPath, "Persona2-Saves-" + stamp);
+            try
+            {
+                if (Directory.Exists(saveData)) CopyDirectory(saveData, Path.Combine(dest, "SAVEDATA"));
+                if (Directory.Exists(autoSave)) CopyDirectory(autoSave, Path.Combine(dest, "AUTOSAVE"));
+                status.Text = "Saves backed up to " + dest;
+            }
+            catch (Exception exc) { status.Text = "Backup failed: " + exc.Message; }
+        }
+    }
+
     private void OpenBuild(bool launch, string test = null)
     {
         string exe = LastGame();
@@ -676,6 +716,7 @@ internal sealed class SetupLauncher : Form
                 foreach (string key in new[] { test, "P2_SAFE_VIDEO", "P2_NO_CONFIG_SAVE" }) start.EnvironmentVariables[key] = "1";
                 start.EnvironmentVariables["P2_SHADER"] = "0";
                 start.EnvironmentVariables["P2_XBRZ"] = "0";
+                start.EnvironmentVariables["P2_AA"] = "0";
                 start.EnvironmentVariables["P2_INTERNAL_SCALE"] = "1";
                 status.Text = "Video test only. Close the game and use Play for your usual settings.";
             }

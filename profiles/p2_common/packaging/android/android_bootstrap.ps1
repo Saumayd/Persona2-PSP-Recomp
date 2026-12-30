@@ -2,6 +2,7 @@ param(
     [string]$Dump,
     [string]$Saves,
     [string]$Patches = "",
+    [string]$PsxBin,
     [string]$Sdk,
     [string]$JavaHome,
     [string]$FfmpegSdk,
@@ -250,6 +251,7 @@ function Invoke-AndroidSetup {
     if ($FfmpegSdk) { $argsList += @("--ffmpeg-sdk", $FfmpegSdk) }
     if ($msysUsr) { $argsList += @("--msys-usr", $msysUsr) }
     if ($Saves) { $argsList += @("--saves", $Saves) }
+    if ($PsxBin) { $argsList += @("--psx-bin", $PsxBin) }
     if ($Patches) { $argsList += @("--patches", $Patches) }
     if ($tc.Xdelta) { $argsList += @("--xdelta", $tc.Xdelta) }
     if ($Install) { $argsList += "--install" }

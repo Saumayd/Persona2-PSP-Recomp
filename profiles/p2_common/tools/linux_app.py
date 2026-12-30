@@ -11,8 +11,10 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+import zipfile
 
 import build_linux as builder
 
@@ -120,6 +122,31 @@ def video_test_env(base_env: dict[str, str], mode: str) -> dict[str, str]:
     return env
 
 
+def distro_install_hint(missing: list[str]) -> str:
+    if shutil.which("apt-get"):
+        return "Debian/Ubuntu: sudo apt install python3 python3-tk build-essential cmake ninja-build libsdl3-dev libavcodec-dev libavutil-dev glslang-tools xdelta3 p7zip-full python3-pycryptodome"
+    if shutil.which("dnf"):
+        return "Fedora: sudo dnf install python3 python3-tkinter gcc-c++ cmake ninja-build SDL3-devel ffmpeg-devel glslang xdelta p7zip python3-pycryptodomex"
+    if shutil.which("pacman"):
+        return "Arch: sudo pacman -S python tk base-devel cmake ninja sdl3 ffmpeg glslang xdelta3 7zip python-pycryptodome"
+    return "Missing: " + ", ".join(missing) + ". See LINUX_SETUP.md for package names."
+
+
+def backup_saves_zip(exe_path: Path, destination: Path) -> int:
+    psp_dir = exe_path.parent / "game/ms0/PSP"
+    roots = [psp_dir / "SAVEDATA", psp_dir / "AUTOSAVE"]
+    files: list[Path] = []
+    for root in roots:
+        if root.is_dir():
+            files.extend(p for p in sorted(root.rglob("*")) if p.is_file() and not p.is_symlink())
+    if not files:
+        raise ValueError("No SAVEDATA or AUTOSAVE files were found for this game yet.")
+    with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for item in files:
+            zf.write(item, arcname=item.relative_to(psp_dir).as_posix())
+    return len(files)
+
+
 def available(work: Path) -> dict[str, Path]:
     result = {}
     for profile, title in TITLES.items():
@@ -221,6 +248,8 @@ class App:
         self.vtest_vk.pack(side="left")
         self.vtest_sw = self.button(row, "Test SW", lambda: self.launch("P2_SW_GPU"))
         self.vtest_sw.pack(side="left", padx=(6, 0))
+        self.backup_btn = self.button(row, "Backup saves", self.backup_saves)
+        self.backup_btn.pack(side="left", padx=(6, 0))
         self.open = self.button(row, "Open folder", self.folder)
         self.open.pack(side="left", padx=(6, 0))
         self.play = self.button(row, "Play", self.launch, RED)
@@ -405,7 +434,7 @@ class App:
         self.library["values"] = list(self.games)
         self.library.set(next((k for k, v in self.games.items() if v == selected),
                               next(iter(self.games), "Build a game to add it here")))
-        for button in (self.play, self.open, self.vtest_vk, self.vtest_sw):
+        for button in (self.play, self.open, self.backup_btn, self.vtest_vk, self.vtest_sw):
             button.config(state="normal" if self.games and not self.proc else "disabled")
 
     def build(self):
@@ -420,8 +449,10 @@ class App:
         ):
             missing.append("p7zip-full (7z) or bsdtar")
         if missing:
-            messagebox.showerror("Missing tools", "Install " + ", ".join(missing) +
-                                 " using your software manager. See LINUX_SETUP.md for package names.")
+            messagebox.showerror(
+                "Missing tools",
+                "Missing: " + ", ".join(missing) + "\n\n" + distro_install_hint(missing),
+            )
             return
         if "uncensored" in selected and not self.psx_bin:
             messagebox.showerror("PS1 BIN required", "Select your Japanese Innocent Sin PS1 BIN (SLPS-02100) for Uncensored.")
@@ -449,7 +480,7 @@ class App:
             self.console.delete("1.0", "end")
         self.result = ""
         self.error = ""
-        for item in self.locked + [self.play, self.open, self.vtest_vk, self.vtest_sw]:
+        for item in self.locked + [self.play, self.open, self.backup_btn, self.vtest_vk, self.vtest_sw]:
             item.config(state="disabled")
         self.stop.config(state="normal")
         self.refresh_patches()
@@ -543,6 +574,25 @@ class App:
                 self.cancel()
             return
         self.root.destroy()
+
+    def backup_saves(self):
+        exe = self.games.get(self.library.get())
+        if not exe:
+            return
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        target = filedialog.asksaveasfilename(
+            title="Save backup ZIP",
+            defaultextension=".zip",
+            initialfile=f"persona2-{exe.name}-saves-{stamp}.zip",
+            filetypes=[("ZIP archives", "*.zip")],
+        )
+        if not target:
+            return
+        try:
+            count = backup_saves_zip(exe, Path(target))
+            self.status.config(text=f"Backed up {count} save file(s) to {Path(target).name}.")
+        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            messagebox.showerror("Backup failed", str(exc))
 
     def folder(self):
         try:

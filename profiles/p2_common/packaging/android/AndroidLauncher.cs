@@ -17,25 +17,45 @@ internal sealed class AndroidLauncher : Form
     private static readonly string Work = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Persona2Recompiler");
     private static readonly Color Background = Color.FromArgb(20, 24, 33);
     private static readonly Color PanelColor = Color.FromArgb(32, 39, 53);
+    private static readonly Color CardEnabled = Color.FromArgb(38, 46, 62);
+    private static readonly Color CardDisabled = Color.FromArgb(26, 31, 43);
     private static readonly Color Foreground = Color.FromArgb(240, 242, 248);
     private static readonly Color Secondary = Color.FromArgb(184, 195, 212);
+    private static readonly Color Muted = Color.FromArgb(142, 154, 174);
     private static readonly Color Accent = Color.FromArgb(233, 191, 117);
+
+    private sealed class PatchOption
+    {
+        public string Key;
+        public string Description;
+        public string Supported;
+        public bool Compatible;
+        public Panel Card;
+        public CheckBox Check;
+        public Label Title;
+        public Label Detail;
+    }
 
     private readonly TextBox dump = new TextBox();
     private readonly TextBox saves = new TextBox();
     private readonly TextBox sdkBox = new TextBox();
     private string decryptScript = "";
     private string decryptPython = "";
+    private string psxBin = "";
     private readonly TextBox log = new TextBox();
     private readonly Label status = new Label();
+    private readonly Label patchHint = new Label();
+    private readonly FlowLayoutPanel choices = new FlowLayoutPanel();
     private readonly ProgressBar progress = new ProgressBar();
     private readonly Button build = new Button();
     private readonly Button deploy = new Button();
     private readonly Button folder = new Button();
     private readonly CheckBox installUsb = new CheckBox();
     private readonly CheckBox optimizeRelease = new CheckBox();
+    private readonly Font patchTitleFont;
+    private readonly Font patchDetailFont;
     private readonly List<Button> inputButtons = new List<Button>();
-    private readonly List<CheckBox> patches = new List<CheckBox>();
+    private readonly List<PatchOption> patches = new List<PatchOption>();
     private string profile = "";
     private string disc = "";
     private Process worker;
@@ -79,14 +99,16 @@ internal sealed class AndroidLauncher : Form
 
     private AndroidLauncher(bool smoke)
     {
-        Text = "Persona 2 PSP Android Recompiler";
+        Text = "Persona 2 PSP Android Recompiler  •  v1.2";
         if (File.Exists(Inspector)) Icon = Icon.ExtractAssociatedIcon(Inspector);
         BackColor = Background;
         ForeColor = Foreground;
         Font = new Font("Segoe UI", 10);
+        patchTitleFont = new Font(Font, FontStyle.Bold);
+        patchDetailFont = new Font(Font.FontFamily, 9f);
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(850, 790);
-        ClientSize = new Size(940, 790);
+        MinimumSize = new Size(860, 820);
+        ClientSize = new Size(960, 840);
         AutoScaleMode = AutoScaleMode.Dpi;
 
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(25), ColumnCount = 2, RowCount = 2 };
@@ -115,8 +137,15 @@ internal sealed class AndroidLauncher : Form
         AddPicker(form, "PSP saves or memory stick (optional)", saves, "Choose folder", ChooseSaves);
         AddPicker(form, "Android SDK folder (optional - auto-detected or downloaded)", sdkBox, "Choose SDK", ChooseSdk);
 
+        var toolsRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 38, Margin = new Padding(0, 2, 0, 2) };
+        var clearSaves = new Button();
+        ConfigureButton(clearSaves, "Clear saves", 112, false);
+        clearSaves.Margin = new Padding(0, 0, 10, 0);
+        clearSaves.Click += delegate { saves.Clear(); };
+        inputButtons.Add(clearSaves);
         var decryptor = new Button();
         ConfigureButton(decryptor, "Decryptor: pspdecrypt (default)", 300, false);
+        decryptor.Margin = new Padding(0);
         var decryptOptions = new ContextMenuStrip();
         decryptOptions.Items.Add("Use pspdecrypt (default)", null, delegate {
             decryptScript = "";
@@ -136,23 +165,52 @@ internal sealed class AndroidLauncher : Form
         });
         decryptor.Click += delegate { decryptOptions.Show(decryptor, 0, decryptor.Height); };
         inputButtons.Add(decryptor);
-        form.Controls.Add(decryptor);
+        toolsRow.Controls.Add(clearSaves);
+        toolsRow.Controls.Add(decryptor);
+        form.Controls.Add(toolsRow);
 
-        form.Controls.Add(new Label { Text = "Optional patches", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Margin = new Padding(0, 8, 0, 2) });
-        var choices = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 96, BackColor = PanelColor, Padding = new Padding(8), AutoScroll = true };
-        AddPatch(choices, "undub", "Japanese voices (undub)", "ULUS10584");
-        AddPatch(choices, "theatre", "Climax Theatre", "ULUS10584|ULES01557");
-        AddPatch(choices, "is-hd", "HD interface", "ULUS10584");
-        AddPatch(choices, "portraits", "Upscaled portraits", "ULUS10584");
-        AddPatch(choices, "is-prompts", "Xbox button prompts", "ULUS10584");
-        AddPatch(choices, "english", "English translation", "NPJH50581");
-        AddPatch(choices, "ep-hd", "PPSSPP HD textures", "p2ep");
-        AddPatch(choices, "ep-prompts", "Xbox button prompts", "p2ep");
-        AddPatch(choices, "ep-opening", "Restored opening", "p2ep");
-        AddPatch(choices, "autosave", "Auto-Save & Quick-Resume", "p2is|p2ep");
+        form.Controls.Add(new Label { Text = "Optional patches", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Margin = new Padding(0, 4, 0, 0) });
+        patchHint.AutoSize = true;
+        patchHint.Dock = DockStyle.Top;
+        patchHint.ForeColor = Secondary;
+        patchHint.Font = patchDetailFont;
+        patchHint.Margin = new Padding(0, 0, 0, 4);
+        form.Controls.Add(patchHint);
+        choices.Dock = DockStyle.Top;
+        choices.Height = 205;
+        choices.BackColor = PanelColor;
+        choices.Padding = new Padding(6);
+        choices.AutoScroll = true;
+        choices.FlowDirection = FlowDirection.TopDown;
+        choices.WrapContents = false;
+        choices.ClientSizeChanged += delegate { LayoutPatchCards(); };
+        AddPatch(choices, "french", "French translation (v1.2.1)", "ULES01557",
+            "Translates the game into French (Grimoire du C\u0153ur). Build separately from Climax Theatre.");
+        AddPatch(choices, "uncensored", "Uncensored (JP PS1 BIN)", "ULUS10584",
+            "Restores censored dialogue, labels, symbols and one portrait from your Japanese PS1 disc (SLPS-02100).");
+        AddPatch(choices, "undub", "Japanese voices (undub)", "ULUS10584",
+            "Replaces English voice acting with the original Japanese audio.");
+        AddPatch(choices, "theatre", "Climax Theatre", "ULUS10584|ULES01557",
+            "Enables the Climax Theatre DLC quests (supply NPJH50329 quest files for Imported Films). Build separately from French.");
+        AddPatch(choices, "is-hd", "HD interface", "ULUS10584|ULES01557",
+            "Installs Karasu's GameBanana HD UI texture pack. Adds the French add-on when French translation is checked.");
+        AddPatch(choices, "portraits", "Upscaled portraits", "ULUS10584",
+            "Installs HD UI Portrait Edits over the HD interface pack (enables HD interface automatically).");
+        AddPatch(choices, "is-prompts", "Xbox button prompts", "ULUS10584",
+            "Replaces PSP button icons with Xbox glyphs (select PSP Original prompt style in-game to display them).");
+        AddPatch(choices, "english", "English translation", "NPJH50581",
+            "Applies the fan English translation patch to a clean Japanese Eternal Punishment ISO.");
+        AddPatch(choices, "ep-hd", "PPSSPP HD textures", "p2ep",
+            "Installs the community UI Upscale v0.50 texture pack for Eternal Punishment.");
+        AddPatch(choices, "ep-prompts", "Xbox button prompts", "p2ep",
+            "Replaces PSP button icons with Xbox glyphs (select PSP Original prompt style in-game to display them).");
+        AddPatch(choices, "ep-opening", "Restored opening", "p2ep",
+            "Installs the HD opening movie patch for Eternal Punishment.");
+        AddPatch(choices, "autosave", "Auto-Save & Quick-Resume", "p2is|p2ep",
+            "Enables periodic auto-saves, quick-save and quick-load on Android.");
         form.Controls.Add(choices);
 
-        var optionsPanel = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 58, Padding = new Padding(0, 6, 0, 2) };
+        var optionsPanel = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 54, Padding = new Padding(0, 6, 0, 2) };
         installUsb.Text = "Install APK and game files to phone via USB (ADB) after build";
         installUsb.AutoSize = true;
         installUsb.ForeColor = Foreground;
@@ -195,7 +253,7 @@ internal sealed class AndroidLauncher : Form
         log.BackColor = PanelColor;
         log.ForeColor = Secondary;
         log.BorderStyle = BorderStyle.None;
-        log.Height = 88;
+        log.Height = 76;
         log.Margin = new Padding(0, 8, 0, 0);
         log.Dock = DockStyle.Top;
         form.Controls.Add(log);
@@ -266,39 +324,125 @@ internal sealed class AndroidLauncher : Form
         inputButtons.Add(button);
         line.Controls.Add(button, 1, 0);
         form.Controls.Add(line);
-        if (field == saves)
-        {
-            var clear = new Button();
-            ConfigureButton(clear, "Clear saves", 112, false);
-            clear.Click += delegate { saves.Clear(); };
-            inputButtons.Add(clear);
-            form.Controls.Add(clear);
-        }
     }
 
-    private void AddPatch(FlowLayoutPanel panel, string key, string label, string supported)
+    private static string RequirementText(string supported)
     {
-        var patch = new CheckBox { Name = key, Text = label, Tag = supported, Width = 222, Height = 26, Margin = new Padding(3, 0, 3, 0) };
-        patches.Add(patch);
-        panel.Controls.Add(patch);
+        string[] tags = supported.Split('|');
+        var parts = new List<string>();
+        foreach (string tag in tags)
+        {
+            if (tag == "ULUS10584") parts.Add("USA Innocent Sin (ULUS-10584)");
+            else if (tag == "ULES01557") parts.Add("Europe Innocent Sin (ULES-01557)");
+            else if (tag == "NPJH50581") parts.Add("Japan Eternal Punishment (NPJH-50581)");
+            else if (tag == "p2is") parts.Add("Innocent Sin");
+            else if (tag == "p2ep") parts.Add("Eternal Punishment");
+            else parts.Add(tag);
+        }
+        return "Requires: " + string.Join(" or ", parts.ToArray());
+    }
+
+    private void AddPatch(FlowLayoutPanel panel, string key, string label, string supported, string description)
+    {
+        var card = new Panel { BackColor = CardDisabled, Margin = new Padding(0, 0, 0, 4), Padding = new Padding(8, 5, 8, 5) };
+        var check = new CheckBox { Name = key, Text = "", Width = 18, Height = 20, Left = 8, Top = 6, BackColor = CardDisabled };
+        var title = new Label {
+            Text = label, AutoSize = true, Left = 28, Top = 6, UseMnemonic = false,
+            Font = patchTitleFont, ForeColor = Muted, BackColor = CardDisabled
+        };
+        var detail = new Label {
+            Text = description, Left = 28, Top = 26, Height = 26, UseMnemonic = false,
+            Font = patchDetailFont, ForeColor = Muted, BackColor = CardDisabled
+        };
+        var option = new PatchOption {
+            Key = key, Description = description, Supported = supported, Compatible = false,
+            Card = card, Check = check, Title = title, Detail = detail
+        };
+        if (key == "uncensored")
+        {
+            check.CheckedChanged += delegate {
+                psxBin = "";
+                if (!check.Checked) return;
+                using (var dialog = new OpenFileDialog {
+                    Title = "Choose the original Japanese Innocent Sin PS1 BIN (SLPS-02100)",
+                    Filter = "PS1 raw disc image (*.bin)|*.bin" })
+                {
+                    if (dialog.ShowDialog(this) == DialogResult.OK) psxBin = dialog.FileName;
+                    else check.Checked = false;
+                }
+            };
+        }
+        if (key == "french" || key == "theatre")
+        {
+            check.CheckedChanged += delegate {
+                if (!check.Checked) return;
+                string conflicting = key == "french" ? "theatre" : "french";
+                foreach (PatchOption other in patches)
+                    if (other.Key == conflicting) other.Check.Checked = false;
+            };
+        }
+        if (key == "portraits")
+        {
+            check.CheckedChanged += delegate {
+                if (!check.Checked) return;
+                foreach (PatchOption other in patches)
+                    if (other.Key == "is-hd" && other.Compatible) other.Check.Checked = true;
+            };
+        }
+        card.Controls.Add(check);
+        card.Controls.Add(title);
+        card.Controls.Add(detail);
+        patches.Add(option);
+        panel.Controls.Add(card);
+    }
+
+    private void LayoutPatchCards()
+    {
+        int cardWidth = Math.Max(320, choices.ClientSize.Width - choices.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - 6);
+        foreach (PatchOption option in patches)
+        {
+            option.Card.Width = cardWidth;
+            int detailWidth = Math.Max(200, cardWidth - 36);
+            option.Detail.Width = detailWidth;
+            Size measured = TextRenderer.MeasureText(option.Detail.Text, patchDetailFont, new Size(detailWidth, 0), TextFormatFlags.WordBreak);
+            option.Detail.Height = Math.Max(18, measured.Height + 2);
+            option.Card.Height = option.Detail.Top + option.Detail.Height + 6;
+        }
     }
 
     private void RefreshState()
     {
         bool idle = worker == null;
-        foreach (CheckBox patch in patches)
+        if (profile == "")
+            patchHint.Text = "Select a PSP ISO to enable compatible patches. Incompatible options stay visible below.";
+        else
+            patchHint.Text = "Showing all patches for " + (profile == "p2is" ? "Innocent Sin" : "Eternal Punishment") + " (" + disc + "). Greyed-out options require a different ISO edition.";
+        foreach (PatchOption option in patches)
         {
-            string[] tags = ((string)patch.Tag).Split('|');
-            patch.Visible = (Array.IndexOf(tags, disc) >= 0 || Array.IndexOf(tags, profile) >= 0) && profile != "";
-            patch.Enabled = idle;
+            string[] tags = option.Supported.Split('|');
+            option.Compatible = profile != "" && (Array.IndexOf(tags, disc) >= 0 || Array.IndexOf(tags, profile) >= 0);
+            if (!option.Compatible)
+            {
+                option.Check.Checked = false;
+                if (option.Key == "uncensored") psxBin = "";
+            }
+            Color bg = option.Compatible ? CardEnabled : CardDisabled;
+            option.Card.BackColor = bg;
+            option.Check.BackColor = bg;
+            option.Check.Enabled = idle && option.Compatible;
+            option.Title.BackColor = bg;
+            option.Title.ForeColor = option.Compatible ? Foreground : Muted;
+            option.Detail.BackColor = bg;
+            option.Detail.ForeColor = option.Compatible ? Secondary : Muted;
+            option.Detail.Text = option.Compatible ? option.Description : option.Description + " (" + RequirementText(option.Supported) + ")";
         }
+        LayoutPatchCards();
         installUsb.Enabled = idle;
         optimizeRelease.Enabled = idle;
         build.Enabled = profile != "" && idle;
         bool hasLast = LastApk() != null;
         deploy.Enabled = idle && hasLast;
-        if (idle) folder.Enabled = hasLast;
-        else folder.Enabled = true;
+        folder.Enabled = !idle || hasLast;
     }
 
     private void ChooseDump(object sender, EventArgs e)
@@ -311,13 +455,13 @@ internal sealed class AndroidLauncher : Form
         string result;
         profile = "";
         disc = "";
-        foreach (CheckBox patch in patches) patch.Checked = false;
+        foreach (PatchOption option in patches) option.Check.Checked = false;
         if (Inspect(dump.Text, out result))
         {
             disc = Regex.Match(result, @"disc_id=([A-Z0-9]+)").Groups[1].Value;
             profile = Regex.Match(result, @"profile=(p2is|p2ep)").Groups[1].Value;
             status.Text = (profile == "p2is" ? "Innocent Sin" : "Eternal Punishment") + "  /  " + disc;
-            foreach (CheckBox patch in patches) if (patch.Name == "autosave") patch.Checked = true;
+            foreach (PatchOption option in patches) if (option.Key == "autosave") option.Check.Checked = true;
         }
         else status.Text = "This ISO could not be recognized as a supported Persona 2 disc.";
         log.Text = result.Trim();
@@ -374,12 +518,13 @@ internal sealed class AndroidLauncher : Form
     private void StartBuild(object sender, EventArgs e)
     {
         var selected = new List<string>();
-        foreach (CheckBox patch in patches)
-            if (patch.Visible && patch.Checked) selected.Add(patch.Name);
+        foreach (PatchOption option in patches)
+            if (option.Compatible && option.Check.Checked) selected.Add(option.Key);
         string arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " +
             Quote(Bootstrap) + " -Dump " + Quote(dump.Text) +
             " -Optimization " + (optimizeRelease.Checked ? "2" : "0");
         if (saves.Text.Length != 0) arguments += " -Saves " + Quote(saves.Text);
+        if (selected.Contains("uncensored")) arguments += " -PsxBin " + Quote(psxBin);
         if (sdkBox.Text.Length != 0) arguments += " -Sdk " + Quote(sdkBox.Text);
         if (decryptScript.Length != 0)
             arguments += " -PythonDecryptScript " + Quote(decryptScript) + " -PythonDecryptInterpreter " + Quote(decryptPython);
@@ -408,7 +553,7 @@ internal sealed class AndroidLauncher : Form
             worker.ErrorDataReceived += ReadBuildOutput;
             worker.Exited += BuildExited;
             Directory.CreateDirectory(Work);
-            buildLog = new StreamWriter(Path.Combine(Work, "AndroidSetup.log"), false, Encoding.UTF8);
+            buildLog = new StreamWriter(Path.Combine(Work, "AndroidSetup.log"), false, Encoding.UTF8) { AutoFlush = true };
             log.Clear();
             progress.Value = 0;
             status.Text = initialStatus;

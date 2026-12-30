@@ -57,7 +57,26 @@ constexpr std::array<ResolutionPreset, 6> kResolutions{{
     {2560, 1440, "2560x1440 (1440p QHD)"},
 }};
 
-constexpr int kTab0ItemCount = 14;
+enum Tab0Item : int {
+    kTab0GpuBackend = 0,
+    kTab0InternalRes,
+    kTab0HdTextures,
+    kTab0Filter2d,
+    kTab0PostShader,
+    kTab0WindowRes,
+    kTab0WindowMode,
+    kTab0Scaling,
+    kTab0Upscaler,
+    kTab0AntiAliasing,
+    kTab0FrameGen,
+    kTab0DisplayFps,
+    kTab0ResetDefaults,
+    kTab0ResumeGame,
+    kTab0Count,
+};
+
+constexpr int kTab0ItemCount = kTab0Count;
+constexpr std::array<int, 7> k2dFilterOrder{0, 2, 3, 4, 5, 6, 7};
 constexpr int kTab1ItemCount = 14;
 constexpr int kControlsVisibleRows = 10;
 constexpr int kTab2ItemCount = kGameActionCount + 2; // 16 actions + Reset Controls + Save & Back
@@ -396,15 +415,15 @@ MobileMenu mobile_menu(float w, float h) {
 
 struct MobileOption { const char *label; int index; };
 constexpr MobileOption mobile_video[] = {
-    {"Renderer", 0}, {"Internal resolution", 1}, {"HD textures", 2},
-    {"Frame generation", 10}, {"Display frame rate", 11}, {"Aspect ratio", 7},
+    {"Renderer", kTab0GpuBackend}, {"Internal resolution", kTab0InternalRes}, {"HD textures", kTab0HdTextures},
+    {"Frame generation", kTab0FrameGen}, {"Display frame rate", kTab0DisplayFps}, {"Aspect ratio", kTab0Scaling},
 };
 constexpr MobileOption mobile_audio[] = {
     {"Volume", 6}, {"Mute audio", 7},
 };
 constexpr const char *mobile_tabs[] = {"Video", "Audio", "Touch", "Pad", "Filter", "Cheats", "Save"};
 constexpr int mobile_tab_count = static_cast<int>(std::size(mobile_tabs));
-constexpr int mobile_row_counts[] = {6, 2, 6, 3, 2, 6, 5};
+constexpr int mobile_row_counts[] = {6, 2, 6, 3, 4, 6, 5};
 constexpr int kMobileCheatsPageRows = 5;
 constexpr const char *mobile_aspect_modes[] = {"Original PSP", "Integer scale", "Stretch to fill", "Crop to fill"};
 #endif
@@ -1388,34 +1407,35 @@ void SdlHost::adjust_menu_item(int index, int delta) {
 #if defined(P2_ANDROID_APP)
         case 0: settings_.gpu_backend = settings_.gpu_backend == 0 ? 2 : 0; break;
 #else
-        case 0: settings_.gpu_backend = wrap_index(settings_.gpu_backend, delta, kGpuBackendCount); break;
+        case kTab0GpuBackend: settings_.gpu_backend = wrap_index(settings_.gpu_backend, delta, kGpuBackendCount); break;
 #endif
-        case 1: settings_.internal_scale = std::clamp(wrap_index(settings_.internal_scale - 1, delta, 4) + 1, 1, 4); break;
-        case 2: settings_.hd_textures = !settings_.hd_textures; break;
-        case 3: {
-            constexpr std::array<int, 7> kFilterOrder{0, 2, 3, 4, 5, 6, 7};
+        case kTab0InternalRes: settings_.internal_scale = std::clamp(wrap_index(settings_.internal_scale - 1, delta, 4) + 1, 1, 4); break;
+        case kTab0HdTextures: settings_.hd_textures = !settings_.hd_textures; break;
+        case kTab0Filter2d: {
             int pos = 0;
-            for (int k = 0; k < 7; ++k) if (kFilterOrder[static_cast<std::size_t>(k)] == settings_.xbrz_scale) pos = k;
-            settings_.xbrz_scale = kFilterOrder[static_cast<std::size_t>(wrap_index(pos, delta, 7))];
+            for (int k = 0; k < static_cast<int>(k2dFilterOrder.size()); ++k) {
+                if (k2dFilterOrder[static_cast<std::size_t>(k)] == settings_.xbrz_scale) pos = k;
+            }
+            settings_.xbrz_scale = k2dFilterOrder[static_cast<std::size_t>(wrap_index(pos, delta, static_cast<int>(k2dFilterOrder.size())))];
             break;
         }
-        case 4: settings_.shader_preset = wrap_index(settings_.shader_preset, delta, 9); break;
-        case 5:
+        case kTab0PostShader: settings_.shader_preset = wrap_index(settings_.shader_preset, delta, 9); break;
+        case kTab0WindowRes:
             settings_.resolution_index = wrap_index(settings_.resolution_index, delta, static_cast<int>(kResolutions.size()));
             settings_.fullscreen = false;
             resize_win = true;
             break;
-        case 6: settings_.fullscreen = !settings_.fullscreen; break;
-        case 7: settings_.scaling_mode = wrap_index(settings_.scaling_mode, delta, 4); break;
-        case 8: settings_.texture_filter = wrap_index(settings_.texture_filter, delta, 5); break;
-        case 9: settings_.aa_mode = wrap_index(settings_.aa_mode, delta, 6); break;
-        case 10: settings_.frame_gen = wrap_index(settings_.frame_gen, delta, 3); break;
-        case 11: settings_.framerate_mode = wrap_index(settings_.framerate_mode, delta, 4); break;
-        case 12:
+        case kTab0WindowMode: settings_.fullscreen = !settings_.fullscreen; break;
+        case kTab0Scaling: settings_.scaling_mode = wrap_index(settings_.scaling_mode, delta, 4); break;
+        case kTab0Upscaler: settings_.texture_filter = wrap_index(settings_.texture_filter, delta, 5); break;
+        case kTab0AntiAliasing: settings_.aa_mode = wrap_index(settings_.aa_mode, delta, 6); break;
+        case kTab0FrameGen: settings_.frame_gen = wrap_index(settings_.frame_gen, delta, 3); break;
+        case kTab0DisplayFps: settings_.framerate_mode = wrap_index(settings_.framerate_mode, delta, 4); break;
+        case kTab0ResetDefaults:
             settings_ = DisplaySettings{};
             resize_win = true;
             break;
-        case 13:
+        case kTab0ResumeGame:
             settings_open_ = false;
             eat_game_input_ = true;
             last_ui_activity_ = std::chrono::steady_clock::now();
@@ -1794,6 +1814,14 @@ void SdlHost::pump_events(bool force) {
                 settings_.shader_preset = wrap_index(settings_.shader_preset, delta, 9);
             } else if (row == 1) {
                 settings_.texture_filter = wrap_index(settings_.texture_filter, delta, 5);
+            } else if (row == 2) {
+                settings_.aa_mode = wrap_index(settings_.aa_mode, delta, 6);
+            } else if (row == 3) {
+                int pos = 0;
+                for (int k = 0; k < static_cast<int>(k2dFilterOrder.size()); ++k) {
+                    if (k2dFilterOrder[static_cast<std::size_t>(k)] == settings_.xbrz_scale) pos = k;
+                }
+                settings_.xbrz_scale = k2dFilterOrder[static_cast<std::size_t>(wrap_index(pos, delta, static_cast<int>(k2dFilterOrder.size())))];
             } else {
                 return;
             }
@@ -2484,7 +2512,9 @@ void SdlHost::render_overlay(int backend_kind) {
             const bool vulkan = active_backend_ >= 2;
             option(0,"Color filter",vulkan ? shader_label(settings_.shader_preset) : "Vulkan only");
             option(1,"Texture filter",upscaler_label(settings_.texture_filter));
-            draw_text(m.x+16,m.y+118,"Tap left or right to change a filter.",225,236,255,255);
+            option(2,"Anti-Aliasing",aa_mode_label(settings_.aa_mode));
+            option(3,"2D filter",xbrz_label(settings_.xbrz_scale));
+            draw_text(m.x+16,m.y+170,"Tap left or right to change a filter.",225,236,255,255);
         } else if (menu_tab_ == 5) {
             const auto &cw = cheats_.cwcheats();
             const int total = CheatEngine::kBuiltinCount + static_cast<int>(cw.size());

@@ -1,78 +1,65 @@
-<h1 align="center">Persona 2 on Windows &amp; Android</h1>
+<h1 align="center">Persona 2 on Windows, Linux &amp; Android</h1>
 
 <p align="center">
   <img src="docs/images/p2is_cover.jpg" alt="Persona 2: Innocent Sin cover" width="230" />
   <img src="docs/images/p2ep_cover.jpg" alt="Persona 2: Eternal Punishment cover" width="230" />
 </p>
 
-Return to Sumaru City in **Persona 2: Innocent Sin** and **Persona 2: Eternal Punishment**. Build both PSP titles as native Windows or Android games from your own disc dumps, bring your saves, and choose which patches to play with.
+Return to Sumaru City in **Persona 2: Innocent Sin** and **Persona 2: Eternal Punishment**. Build both PSP titles as native Windows, Linux, or Android games from your own disc dumps, bring your saves, and choose which patches to play with.
 
-**[Download the v1.2 Windows & Android prerelease](https://github.com/Saumayd/Persona2-PSP-Recomp/releases/tag/v1.2)** · [Windows setup](profiles/p2_common/WINDOWS_SETUP.md) · [Android setup](profiles/p2_common/packaging/android/ANDROID_SETUP.md) · [Upgrade the first Innocent Sin ZIP](profiles/p2_common/UPGRADE_FIRST_WINDOWS_BUILD.md)
+**[Download v1.2 (Windows & Android)](https://github.com/Saumayd/Persona2-PSP-Recomp/releases/tag/v1.2)** · **[Download Linux v1.2](https://github.com/Saumayd/Persona2-PSP-Recomp/releases/tag/linux-v1.2)** · [Windows setup](profiles/p2_common/WINDOWS_SETUP.md) · [Linux setup](profiles/p2_common/LINUX_SETUP.md) · [Android setup](profiles/p2_common/packaging/android/ANDROID_SETUP.md)
 
-[Quick start](#quick-start) · [Supported discs](#supported-discs-and-optional-add-ons) · [Graphics](#graphics-and-controls) · [Saves](#saves-and-upgrades) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Supported discs](#supported-discs-and-optional-add-ons) · [Graphics & AA](#graphics-antialiasing-and-controls) · [Saves](#saves-and-backups) · [Troubleshooting](#troubleshooting)
 
 ## Quick start
 
-1. On 64-bit Windows 10 or 11, extract the entire **Persona2-PSP-Recompiler-v1.2-win64.zip** and open **Persona2Recompiler.exe**.
-2. Choose your PSP ISO. Optionally choose a PSP save slot, a `SAVEDATA` folder, or a memory-stick backup. The launcher shows compatible patches for the detected disc.
-3. Select your patches and click **Build game**. The first build needs internet access and downloads about 300 MB of compiler packages before optional add-ons.
-4. Select **Play last build**. Use **Open build folder** to find the executable, its settings, and local saves.
+- **Windows 10/11 (64-bit):** Extract **`Persona2-PSP-Recompiler-v1.2-win64.zip`**, run **`Persona2Recompiler.exe`**, choose your PSP ISO, pick optional patches, click **Build game**, then **Play last build**.
+- **Linux (64-bit):** Install **`Persona2-Linux-Desktop-v1.2-amd64.deb`** (or extract **`Persona2-Linux-Desktop-v1.2.tar.gz`** and run `./"Persona 2 Recompiler"`). CLI users can run `profiles/p2_common/tools/build_linux.py --list-patches`. See [LINUX_SETUP.md](profiles/p2_common/LINUX_SETUP.md) for package dependencies (`libsdl3-dev`, `xdelta3`, `p7zip-full`, `python3-pycryptodome`).
+- **Android (ARM64):** Extract **`Persona2-PSP-Android-Recompiler-v1.2-win64.zip`** on Windows, run **`Persona2AndroidRecompiler.exe`**, choose your ISO and patches, and build/deploy your APK over USB ADB or MTP.
 
-The build cache is under `%LOCALAPPDATA%\Persona2Recompiler`. Building the same disc with the same patches reuses the existing game folder and preserves occupied save slots. Setup logs are in `Setup.log` in that directory.
-
-## Pick your replay
-
-| I want to... | What to select |
-| --- | --- |
-| Hear the Japanese voice cast in *Innocent Sin* | Choose the undub with the North American ISO. |
-| Play the bonus stories in *Innocent Sin* | Choose Climax Theatre. Bring your original DLC quest files for **Imported Films**. The North American build can combine Theatre and the undub. |
-| Play *Eternal Punishment* in English | Select the translation for an `NPJH-50581` dump, or use an already translated ISO. |
-| Refresh the interface and button art | Choose the visual packs for your disc and enable **HD Textures** in the **F1** menu. |
+No copyrighted game files are included. All launchers keep incompatible patches visible with their exact edition requirements and support both `pspdecrypt` and trusted local Python decryptors.
 
 ## Supported discs and optional add-ons
 
-| Game | Disc IDs recognized by the launcher | Optional add-ons |
+| Game | Recognized disc IDs | Optional add-ons |
 | --- | --- | --- |
-| **Innocent Sin** | `ULUS-10584`, `ULES-01557`, `NPJH-50329`, `ULJM-05759` | Japanese voices (undub), HD interface, portraits, and Xbox prompts for `ULUS-10584`. Climax Theatre for `ULUS-10584` and `ULES-01557`. |
-| **Eternal Punishment** | `NPJH-50581`, `ULJM-06081` | English translation for `NPJH-50581`, plus PPSSPP HD textures, Xbox prompts, and the HD opening. You can also build from an already translated ISO. |
+| **Innocent Sin** | `ULUS-10584`, `ULES-01557`, `NPJH-50329`, `ULJM-05759` | **USA (`ULUS-10584`):** Japanese voices (undub), JP PS1 restoration (`uncensored`), HD interface, upscaled portraits, Xbox prompts. **Europe (`ULES-01557`):** French translation `v1.2.1`, HD interface (adds the French HD UI add-on automatically when combined with French). **USA & Europe:** Climax Theatre (Windows patcher). |
+| **Eternal Punishment** | `NPJH-50581`, `ULJM-06081` | English translation for `NPJH-50581` (Windows patcher), PPSSPP HD textures (`v0.50`), Xbox prompts, and restored HD opening. Already-translated ISOs build directly. |
 
-For **all eight Imported Films**, select Climax Theatre and supply your original memory-stick copy with `PSP/GAME/NPJH50329`. The launcher can also find that quest folder beside the ISO. It must contain `PARAM.PBP` and `quest01.EDAT` through `quest08.EDAT`. [Mod sources, credits, and manual setup](profiles/p2_common/README.md#optional-mods-on-windows)
+All editions support **Auto-Save & Quick-Resume** (`F5` quick-save, `F9` quick-load, timed/exit auto-saves), built-in cheats, and PSP CWCheat `.ini` / `cheat.db` files. For **Climax Theatre Imported Films**, supply `PSP/GAME/NPJH50329` containing `PARAM.PBP` and `quest01.EDAT`–`quest08.EDAT`. [Mod sources and credits](profiles/p2_common/README.md#optional-mods-on-windows)
 
-## Graphics and controls
+## Graphics, antialiasing and controls
 
-Press **F1** to switch between Software, Direct3D 11, Vulkan, and Direct3D 12. The menu also controls frame generation, HD textures, resolution, upscaling, VSync, and the display frame rate. Use the 30 Hz simulation lock to keep normal game speed while changing the display rate. Settings are stored in `p2_config.ini` beside the game executable.
+Press **F1** / **Tab** on desktop (or open the **Video** / **Filter** tabs on Android) to configure:
 
-With the **Auto-Save & Quick-Resume** patch enabled in the launcher (on by default), press **F5** to quick-save at any moment, **F9** to load the latest auto-save or quick-save, or configure timed/on-exit auto-saves in **F1 -> [2] System** (or the **Save** tab on Android). Snapshots are stored under `game/ms0/PSP/AUTOSAVE`.
+- **Renderers:** Software, Direct3D 11, Vulkan, and optional Direct3D 12 (Windows); Vulkan and Software (Linux / Android).
+- **FSR 1.0 pipeline:** Multi-pass 12-tap anisotropic EASU upscaling, 4-tap rotated-grid supersampled downsampling, and output-space safe-lobe RCAS sharpening.
+- **Antialiasing (`P2_AA=0..5`):** `Off`, `FXAA Quality`, `DLAA (Sharp)`, `MLAA (Morph)`, **`SMAA 1x (Color Edge)`** *(default — keeps UI/text stems and 90° corners crisp)*, and `NFAA (Normal Filter)`.
+- **HD Textures & 2D Filter:** Unreplaced textures stay sharp when HD textures are on; 2× detail smoothing is opt-in under **2D Filter → `HD Detail 2x (Smooth)`** (`P2_XBRZ=7`).
+- **Frame generation & pacing:** 30 / 60 / 120 Hz / unlocked display targets with a 30 Hz simulation lock, plus persistent settings in `p2_config.ini`.
 
-Keyboard and SDL3-compatible controllers are supported. Use a hardware renderer with **HD Textures** enabled for the visual packs. Select **PSP Original** for Prompt Style to let an installed prompt pack supply its own artwork.
+Use **Backup saves** in either desktop launcher to copy `SAVEDATA` and `AUTOSAVE` before switching builds or upgrading.
 
 ## Saves and upgrades
 
-The launcher imports matching PSP saves and saves from the original Windows build. To upgrade that first Innocent Sin ZIP, extract it and select its `game/disc.iso` and `game/ms0` in the launcher. [File-by-file upgrade guide](profiles/p2_common/UPGRADE_FIRST_WINDOWS_BUILD.md)
-
-### Find your files
-
-| File or folder | Where to look |
+| File or folder | Location |
 | --- | --- |
-| Game executable | **Open build folder** in the launcher |
-| Preferences | `p2_config.ini` beside the executable |
-| Save slots | `game/ms0/PSP/SAVEDATA` inside the build |
-| Installed mods | `game/mods` inside the build |
-| Setup log | `%LOCALAPPDATA%\Persona2Recompiler\Setup.log` |
+| Windows cache & logs | `%LOCALAPPDATA%\Persona2Recompiler` (`Setup.log`) |
+| Linux desktop / CLI workspaces | `~/.local/share/Persona2Recompiler/LinuxDesktop` / `~/.local/share/Persona2Recompiler` |
+| Save slots & auto-saves | `game/ms0/PSP/SAVEDATA` and `game/ms0/PSP/AUTOSAVE` |
+| Installed mods & packs | `game/mods` |
 
-Back up the whole `SAVEDATA` folder so each slot keeps its metadata. Changing your patch selection can create a separate build folder. Check which edition you are opening before restoring saves.
+To upgrade the original first Innocent Sin Windows ZIP, see [UPGRADE_FIRST_WINDOWS_BUILD.md](profiles/p2_common/UPGRADE_FIRST_WINDOWS_BUILD.md).
 
 ## Troubleshooting
 
-- **My patch is missing.** Check the detected disc ID against the compatibility table. The launcher shows options for the selected edition.
-- **Imported Films is missing or incomplete.** Check that the original quest folder has all eight numbered files and `PARAM.PBP`, then rebuild with Climax Theatre selected.
-- **The texture pack is installed but the artwork looks the same.** Enable **HD Textures** and select D3D11, Vulkan, or D3D12. For custom button art, also set **Prompt Style** to **PSP Original**.
-- **The build stopped.** Open `Setup.log` and check the last step. Include the disc ID, selected patches, and relevant log lines in a [bug report](https://github.com/Saumayd/Persona2-PSP-Recomp/issues).
+- **Missing patch or greyed-out checkbox:** Check the detected disc ID against the table above; each card lists its requirement directly.
+- **HD textures or custom prompts not showing:** Enable **HD Textures** on a hardware renderer. For custom button art, set **Prompt Style** to **PSP Original**.
+- **Video issues:** Use **Video test** (`Test Vulkan` / `Test SW`) in the launcher to run safely without overwriting `p2_config.ini`.
+- **Build stopped:** Open `Setup.log` (Windows) or **Build log** (Linux) and include the disc ID, selected patches, and first error when opening an [issue](https://github.com/Saumayd/Persona2-PSP-Recomp/issues).
 
-## Verification and development
+## Development & license
 
-Both games were rebuilt and startup-tested on Windows for v1.2. Live switching through all four renderers was verified in bounded runs. The six disc IDs were checked with recognition fixtures. Eternal Punishment testing used an already translated disc, so applying the translation to a clean Japanese dump still needs verification. [Full release notes](https://github.com/Saumayd/Persona2-PSP-Recomp/releases/tag/v1.2)
+For manual builds, see [PERSONA2_SETUP.md](PERSONA2_SETUP.md). Profiles live in [profiles/p2is](profiles/p2is) and [profiles/p2ep](profiles/p2ep), with shared runtime, rendering, tests, and packaging under [profiles/p2_common](profiles/p2_common).
 
-For manual builds, see the [source setup guide](PERSONA2_SETUP.md). The title profiles are in [profiles/p2is](profiles/p2is) and [profiles/p2ep](profiles/p2ep), with shared PSP runtime and rendering code in [profiles/p2_common](profiles/p2_common).
-
-The project builds on the [Yakumo PSP recompilation framework](https://github.com/TeamGDB/Yakumo). Repository code is available under the [MIT license](LICENSE). Bring your own PSP disc dumps and saves. Persona 2 belongs to ATLUS/SEGA.
+Built on the [Yakumo PSP recompilation framework](https://github.com/TeamGDB/Yakumo). Repository code is licensed under the [MIT license](LICENSE). Supply your own legally obtained PSP disc dumps and saves. Persona 2 belongs to ATLUS/SEGA.

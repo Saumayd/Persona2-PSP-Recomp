@@ -331,9 +331,15 @@ def build(args) -> Path:
 
     setup.progress(18, "Checking the selected disc")
     profile, patches = setup.edition(setup.prep.iso_disc_id(args.dump), patch_set)
+    if "uncensored" in patches:
+        if not args.psx_bin or not args.psx_bin.is_file():
+            raise ValueError("Select your original Japanese Innocent Sin PS1 BIN (SLPS-02100).")
+        args.psx_bin = args.psx_bin.resolve(strict=True)
     quests = setup.find_quests(args.dump, args.saves) if "theatre" in patches else None
     digest = setup.prep.sha256_file(args.dump)
     identity_parts = [digest, *sorted(patches)]
+    if "french" in patches:
+        identity_parts += [setup.SOURCES["is_french"]["sha256"]]
     if quests:
         identity_parts += [setup.prep.sha256_file(quests / name) for name in setup.QUEST_FILES]
     if args.python_decrypt_script:
@@ -457,7 +463,7 @@ def main() -> int:
     decrypt.add_argument("--pspdecrypt", type=Path)
     decrypt.add_argument("--python-decrypt-script", type=Path)
     parser.add_argument("--python-decrypt-interpreter", type=Path)
-    for name in ("saves", "sdk", "java-home", "ffmpeg-sdk", "msys-usr", "cmake", "ninja", "xdelta", "output"):
+    for name in ("saves", "sdk", "java-home", "ffmpeg-sdk", "msys-usr", "cmake", "ninja", "xdelta", "psx-bin", "output"):
         parser.add_argument("--" + name, type=Path)
     parser.add_argument("--ucrt", type=Path, default=Path("C:/msys64/ucrt64"))
     parser.add_argument("--patch", choices=sorted(set.union(*setup.PATCHES.values())), action="append", default=[])

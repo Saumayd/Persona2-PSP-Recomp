@@ -48,6 +48,25 @@ class AppTests(unittest.TestCase):
         self.assertEqual(env["P2_AA"], "0")
         self.assertEqual(env["KEEP"], "yes")
 
+    def test_backup_saves_zip_and_distro_hint(self):
+        exe = self.work / "p2is-0123456789abcdef/build/bin/p2is"
+        save_dir = exe.parent / "game/ms0/PSP/SAVEDATA/ULUS105840000"
+        auto_dir = exe.parent / "game/ms0/PSP/AUTOSAVE"
+        save_dir.mkdir(parents=True)
+        auto_dir.mkdir(parents=True)
+        (save_dir / "P2PTUMI.SAV").write_bytes(b"slot")
+        (auto_dir / "latest.p2s").write_bytes(b"auto")
+        out_zip = self.work / "backup.zip"
+        self.assertEqual(app.backup_saves_zip(exe, out_zip), 2)
+        import zipfile
+        with zipfile.ZipFile(out_zip) as zf:
+            self.assertEqual(
+                sorted(zf.namelist()),
+                ["AUTOSAVE/latest.p2s", "SAVEDATA/ULUS105840000/P2PTUMI.SAV"],
+            )
+        hint = app.distro_install_hint(["xdelta3"])
+        self.assertIn("xdelta3", hint)
+
     def test_helper_download_once(self):
         def run(cmd, cwd, **kwargs):
             if cmd[0] == "make":
