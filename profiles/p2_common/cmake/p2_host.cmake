@@ -37,6 +37,7 @@ if(PSPRECOMP_BUILD_TESTS AND PSPRECOMP_BUILD_PROFILE_TESTS)
     add_executable(p2_render_tests
         "${P2_COMMON_HOST_DIR}/../tests/render_tests.cpp"
         "${P2_COMMON_HOST_DIR}/p2_texture_decode.cpp"
+        "${P2_COMMON_HOST_DIR}/p2_xbrz.cpp"
         "${P2_COMMON_HOST_DIR}/p2_postprocess.cpp")
     target_include_directories(p2_render_tests PRIVATE "${P2_COMMON_HOST_DIR}")
     target_link_libraries(p2_render_tests PRIVATE psprecomp_core)

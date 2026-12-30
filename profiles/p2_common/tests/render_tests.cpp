@@ -98,6 +98,25 @@ void test_upright_line_fills_its_column() {
     expect(std::abs(left - 37.0f) < 0.01f && std::abs(right - 38.0f) < 0.01f, "an upright line covers one PSP column");
 }
 
+void test_texture_scaler_is_opt_in() {
+    expect(active_texture_scaler(static_cast<int>(TextureScalerMode::Off), true) == 0,
+        "textures stay unscaled by default even when eligible for 2D filtering");
+    expect(active_texture_scaler(static_cast<int>(TextureScalerMode::HdDetail2x), true) ==
+               static_cast<int>(TextureScalerMode::HdDetail2x),
+        "HD Detail 2x activates only when explicitly selected");
+    expect(active_texture_scaler(static_cast<int>(TextureScalerMode::HdDetail2x), false) == 0,
+        "ineligible textures skip HD Detail 2x");
+    expect(active_texture_scaler(99, true) == 0, "unknown scaler modes fall back to off");
+
+    const std::vector<std::uint32_t> src(16u, 0xFF804020u);
+    std::vector<std::uint32_t> dst;
+    int out_w = 0, out_h = 0;
+    upscale_texture_2d(src.data(), 4, 4, static_cast<int>(TextureScalerMode::Off), dst, out_w, out_h);
+    expect(dst.empty() && out_w == 4 && out_h == 4, "Off leaves texture dimensions untouched");
+    upscale_texture_2d(src.data(), 4, 4, static_cast<int>(TextureScalerMode::HdDetail2x), dst, out_w, out_h);
+    expect(dst.size() == 64u && out_w == 8 && out_h == 8, "HD Detail 2x doubles dimensions when selected");
+}
+
 void test_fsr_upscaler_aa_and_sharpening() {
     p2_psp::Fsr1Upscaler fsr;
 
@@ -217,6 +236,7 @@ int main() {
     test_doubled_alpha_factors();
     test_flat_line_fills_its_row();
     test_upright_line_fills_its_column();
+    test_texture_scaler_is_opt_in();
     test_fsr_upscaler_aa_and_sharpening();
     test_multiple_aa_modes();
     if (failures == 0) std::cout << "render_tests: OK\n";

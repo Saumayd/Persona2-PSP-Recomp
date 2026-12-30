@@ -38,32 +38,48 @@ function Test-Asset([string]$Path, [string]$Digest) {
            ((Get-Sha256 $Path) -eq $Digest)
 }
 
-function Get-Asset([string]$Key, [string]$FileName) {
+function Get-Asset(
+    [string]$Key,
+    [string]$FileName,
+    [int]$MaxTime = 1800,
+    [int]$SpeedLimit = 512,
+    [int]$SpeedTime = 90
+) {
     $asset = $manifest.$Key
     $file = Join-Path $cache $FileName
     if (Test-Asset $file $asset.sha256) { return $file }
     $partial = "$file.$PID.partial"
     try {
         Write-Host "Downloading $Key"
-        & $curl --fail --silent --show-error --location --retry 2 --connect-timeout 30 --speed-limit 512 --speed-time 90 --max-time 1800 $asset.url --output $partial
+        & $curl --fail --silent --show-error --location --retry 2 --connect-timeout 30 --speed-limit $SpeedLimit --speed-time $SpeedTime --max-time $MaxTime $asset.url --output $partial
         if ($LASTEXITCODE -ne 0 -or -not (Test-Asset $partial $asset.sha256)) {
             throw "Could not download and verify $Key."
         }
         Move-Item -LiteralPath $partial -Destination $file -Force
+        Write-Host "Verified $Key"
         return $file
     } finally {
         if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial }
     }
 }
 
-function Expand-Tool([string]$Key, [string]$FileName, [string]$Destination, [string]$Executable) {
+function Expand-Tool(
+    [string]$Key,
+    [string]$FileName,
+    [string]$Destination,
+    [string]$Executable,
+    [int]$MaxTime = 1800,
+    [int]$SpeedLimit = 512,
+    [int]$SpeedTime = 90
+) {
     if (Test-Path -LiteralPath $Executable -PathType Leaf) { return }
-    $archive = Get-Asset $Key $FileName
+    $archive = Get-Asset $Key $FileName -MaxTime $MaxTime -SpeedLimit $SpeedLimit -SpeedTime $SpeedTime
     $tmpDest = "$Destination.$PID.tmp"
     if (Test-Path -LiteralPath $tmpDest) { Remove-Item -LiteralPath $tmpDest -Recurse -Force }
     if (Test-Path -LiteralPath $Destination) { Remove-Item -LiteralPath $Destination -Recurse -Force }
     New-Item -ItemType Directory -Force $tmpDest | Out-Null
     try {
+        Write-Host "Unpacking $Key"
         if ($FileName.EndsWith(".zip", [StringComparison]::OrdinalIgnoreCase)) {
             Add-Type -AssemblyName System.IO.Compression.FileSystem
             [IO.Compression.ZipFile]::ExtractToDirectory($archive, $tmpDest)
@@ -79,6 +95,7 @@ function Expand-Tool([string]$Key, [string]$FileName, [string]$Destination, [str
     if (-not (Test-Path -LiteralPath $Executable -PathType Leaf)) {
         throw "Unable to unpack $Key."
     }
+    Write-Host "Ready: $Key"
 }
 
 $script:TarHasZstd = ((& $tar --version 2>$null) -join "`n") -match 'libzstd'
@@ -292,11 +309,13 @@ function Resolve-WindowsToolchain {
         if (-not $PythonDecryptInterpreter) { throw "Select a Python interpreter for the local decryptor." }
         $decrypt = @("--python-decrypt-script", $PythonDecryptScript, "--python-decrypt-interpreter", $PythonDecryptInterpreter)
     } else {
+        Write-Host "##step|14|Preparing PSP decryptor"
         Expand-Tool "pspdecrypt" "pspdecrypt.zip" (Split-Path $psp) $psp
         $decrypt = @("--pspdecrypt", $psp)
     }
     try {
-        Expand-Tool "dxc" "dxc.zip" (Join-Path $managed "dxc") $dxc
+        Write-Host "##step|15|Preparing optional Direct3D 12 compiler (dxc)"
+        Expand-Tool "dxc" "dxc.zip" (Join-Path $managed "dxc") $dxc -MaxTime 300 -SpeedLimit 4096 -SpeedTime 30
     } catch {
         Write-Warning "Direct3D 12 shader compiler unavailable. Continuing with Direct3D 11 and Vulkan. $($_.Exception.Message)"
         $dxc = ""
@@ -304,6 +323,7 @@ function Resolve-WindowsToolchain {
     $delta = ""
     $selectedPatches = $Patches -split ","
     if ($selectedPatches -contains "undub" -or $selectedPatches -contains "french") {
+        Write-Host "##step|16|Preparing xdelta3 patcher"
         $delta = Join-Path $managed "xdelta/xdelta3-3.2.2-windows-x86_64/xdelta3.exe"
         Expand-Tool "xdelta" "xdelta.zip" (Join-Path $managed "xdelta") $delta
     }
@@ -335,7 +355,13 @@ function Invoke-Setup {
     if ($Patches) { $arguments += @("--patches", $Patches) }
     if ($PsxBin) { $arguments += @("--psx-bin", $PsxBin) }
     if ($tc.Xdelta) { $arguments += @("--xdelta", $tc.Xdelta) }
-    & "$($tc.Ucrt)/bin/python.exe" @arguments
+    $pythonExe = Join-Path $tc.Ucrt "bin/python.exe"
+    if (-not (Test-Path -LiteralPath $pythonExe -PathType Leaf)) {
+        throw "Portable Python was not found at $pythonExe."
+    }
+    Write-Host "##step|17|Starting Python build setup"
+    & $pythonExe @arguments
+    if ($null -eq $LASTEXITCODE) { throw "Python build setup did not return an exit code." }
     exit $LASTEXITCODE
 }
 
