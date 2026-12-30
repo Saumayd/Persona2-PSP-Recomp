@@ -23,6 +23,10 @@
     "url": "https://github.com/Grimoire-du-Coeur/P2-IS-FR-PSP/releases/download/v1.2.1/P2IS_FR_v1.2.1.xdelta",
     "sha256": "0bd3c9a6f48d090acf4df4e8846dcf7ccbcc5a8b8f66e03aa18b31fbde49e4d1"
   },
+  "is_hd_fr": {
+    "url": "https://github.com/Grimoire-du-Coeur/P2-IS-FR-PSP/releases/download/v1.2.1/P2IS-HD-FR-v1.2.1.zip",
+    "sha256": "2c997776fd98d561310427b832eb385439585e74e7c9aba8fb82891ae65d9301"
+  },
   "ep_english": {
     "url": "https://raw.githubusercontent.com/sayucchin/P2-EP-PSP/f61f75b60968f3dad47fc77983d51f99034f2858/p2ep_en_v1.0.zip",
     "sha256": "564a15e30f1a10ae99c00600b886064f5a210effac010aa3a3746900602397ae"

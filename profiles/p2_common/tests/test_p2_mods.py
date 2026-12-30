@@ -80,6 +80,41 @@ class ModInstallerTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "did not match"):
                     p2_mods.fetch_gamebanana("fixture", self.root / "bad")
 
+    @patch("prepare_p2_iso.iso_disc_id", return_value="ULES01557")
+    def test_french_hd_addon_requires_base_pack_and_installs_overlay(self, _iso_disc_id):
+        game = self.root / "game"
+        game.mkdir()
+        (game / "disc.iso").touch()
+        archive = self.archive({
+            "LISEZMOI.txt": b"readme",
+            "ULES01557/textures.ini": "[hashes]\n000000000000000000000001 = UI/Disclaimer.png\n",
+            "ULES01557/UI/Disclaimer.png": b"fr-image",
+        })
+        with self.assertRaisesRegex(ValueError, "308752"):
+            p2_mods.install_mod("is-hd-fr", game, source=archive)
+        base = game / "mods" / "308752"
+        base.mkdir(parents=True)
+        (base / "textures.ini").write_text("[hashes]\n", encoding="utf-8")
+        p2_mods.install_mod("is-hd-fr", game, source=archive)
+        installed = game / "mods" / "is-hd-fr"
+        self.assertEqual((installed / "UI" / "Disclaimer.png").read_bytes(), b"fr-image")
+        self.assertTrue((installed / "textures.ini").is_file())
+        self.assertFalse((installed / "LISEZMOI.txt").exists())
+
+    @patch("prepare_p2_iso.iso_disc_id", return_value="ULUS10584")
+    def test_french_hd_addon_rejects_usa_disc(self, _iso_disc_id):
+        game = self.root / "game"
+        game.mkdir()
+        (game / "disc.iso").touch()
+        with self.assertRaisesRegex(ValueError, "ULES01557"):
+            p2_mods.install_mod("is-hd-fr", game, source=self.archive({"ULES01557/UI/a.png": b"x"}))
+
+    def test_is_hd_allows_european_disc_only(self):
+        self.assertIn("ULES01557", p2_mods.MOD_EDITIONS["308752"])
+        self.assertIn("ULUS10584", p2_mods.MOD_EDITIONS["308752"])
+        self.assertNotIn("451629", p2_mods.MOD_EDITIONS)
+        self.assertNotIn("376821", p2_mods.MOD_EDITIONS)
+
     @patch("prepare_p2_iso.iso_disc_id", return_value="ULUS10584")
     def test_theatre_rejects_incomplete_quest_folder(self, _iso_disc_id):
         with self.assertRaisesRegex(ValueError, "quest01"):

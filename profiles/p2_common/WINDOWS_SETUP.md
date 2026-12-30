@@ -82,6 +82,9 @@ required to play Imported Films.
 
 Press **F1** in the game to choose software rendering, Direct3D 11,
 Vulkan, or Direct3D 12, and to control frame generation and HD textures.
+**HD Textures** loads installed texture packs only; textures without a
+replacement stay untouched unless you choose **HD Detail 2x (Smooth)**
+under **2D Filter**.
 Change the prompt style to the PSP original if you want the downloaded
 Xbox prompt art to take precedence over the built-in overlay.
 With **Auto-Save & Quick-Resume** checked in the launcher, press **F5**

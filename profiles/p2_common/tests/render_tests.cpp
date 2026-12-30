@@ -2,6 +2,7 @@
 #include "p2_line_quads.hpp"
 #include "p2_postprocess.hpp"
 #include "p2_texture_decode.hpp"
+#include "p2_xbrz.hpp"
 
 #include "psprecomp/guest_memory.hpp"
 

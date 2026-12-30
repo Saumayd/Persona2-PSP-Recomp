@@ -111,7 +111,7 @@ private:
 #endif
         int internal_scale{3}; // 1..4
         bool hd_textures{true};
-        int xbrz_scale{0};     // 0:Off, 2:2xBRZ, 3:3xBRZ, 4:4xBRZ, 5:MMPX 2x, 6:Eagle 2x
+        int xbrz_scale{0};     // 0:Off, 2:2xBRZ, 3:3xBRZ, 4:4xBRZ, 5:MMPX 2x, 6:Eagle 2x, 7:HD Detail 2x
         int shader_preset{2};  // 0..8 (Off, FXAA, Persona Vibrance, CRT, Bloom, Cel Ink, LCD, Warm Film, CAS)
         int audio_quality{1};  // 0:Standard, 1:Hi-Fi Clean (Float + Soft-Limiter)
         int prompt_style{0};   // 0:Auto, 1:PlayStation, 2:Xbox, 3:Nintendo Switch, 4:PSP Classic

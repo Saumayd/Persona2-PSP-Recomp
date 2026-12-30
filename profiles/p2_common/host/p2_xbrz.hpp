@@ -12,7 +12,15 @@ enum class TextureScalerMode : int {
     Xbrz4x = 4,
     Mmpx2x = 5,
     Eagle2x = 6,
+    HdDetail2x = 7,
 };
+
+[[nodiscard]] constexpr int active_texture_scaler(int mode, bool eligible_2d) noexcept {
+    return (eligible_2d && mode >= static_cast<int>(TextureScalerMode::Xbrz2x) &&
+            mode <= static_cast<int>(TextureScalerMode::HdDetail2x))
+        ? mode
+        : static_cast<int>(TextureScalerMode::Off);
+}
 
 // Multi-scale xBRZ (2x, 3x, 4x) edge-directed pixel-art scaler for RGBA8888
 // images (red in the low byte, alpha in the high byte).

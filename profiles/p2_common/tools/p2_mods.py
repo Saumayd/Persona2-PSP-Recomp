@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[3]
 EP_PACK = "https://forums.ppsspp.org/showthread.php?tid=28838"
+IS_FR_PACK = "https://github.com/Grimoire-du-Coeur/P2-IS-FR-PSP/releases/tag/v1.2.1"
 MAX_DOWNLOAD = 512 * 1024 * 1024
 MAX_EXTRACTED = 2 * 1024 * 1024 * 1024
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp"}
@@ -43,6 +44,7 @@ MODS = {
                   "01945e29153f15c2ef8bd4b4c75d1c4d77d4345575024fecfec06ff1a55676e4"),
     "308752": Mod("p2is", "textures", "HD UI", 1657618, 185005952,
                   "8d029473e9ce37154f209ef2c7d7d9c7dfed9342f03600157cdf45c42545ce8b"),
+    "is-hd-fr": Mod("p2is", "textures", "HD UI French add-on"),
     "451629": Mod("p2is", "textures", "HD UI Portrait Edits", 1184812, 23844846,
                   "1189f1a227cbe00fc183b927dc7d6d262fd440944e52d20eba1e7f549e1fb518"),
     "376821": Mod("p2is", "textures", "Modern HD button prompts", 797406, 935784,
@@ -55,6 +57,10 @@ MODS = {
 }
 DISC_IDS = {"p2is": "ULUS10584", "p2ep": "NPJH50581"}
 VISUAL_EDITIONS = {"p2is": {"ULUS10584"}, "p2ep": {"NPJH50581", "ULJM06081"}}
+MOD_EDITIONS = {
+    "308752": {"ULUS10584", "ULES01557"},
+    "is-hd-fr": {"ULES01557"},
+}
 
 
 def _export_windows_roots_pem() -> Path:
@@ -247,8 +253,10 @@ def install_mod(mod_id: str, game_dir: Path, variant: str | None = None, source:
     # Texture packs are keyed to a specific PSP release. DLC has its own ISO support.
     from prepare_p2_iso import iso_disc_id
     disc_id = iso_disc_id(game_dir / "disc.iso")
-    if mod.kind != "dlc" and disc_id not in VISUAL_EDITIONS[mod.profile]:
-        raise ValueError(f"This mod targets {DISC_IDS[mod.profile]}, but the prepared disc is {disc_id}.")
+    allowed_editions = MOD_EDITIONS.get(mod_id, VISUAL_EDITIONS[mod.profile])
+    if mod.kind != "dlc" and disc_id not in allowed_editions:
+        expected = ", ".join(sorted(allowed_editions))
+        raise ValueError(f"This mod targets {expected}, but the prepared disc is {disc_id}.")
     if mod.kind == "dlc" and disc_id not in {"ULUS10584", "ULES01557"}:
         raise ValueError("Climax Theatre enabler requires a clean North American or European Innocent Sin ISO.")
     mods_dir = game_dir / "mods"
@@ -257,8 +265,11 @@ def install_mod(mod_id: str, game_dir: Path, variant: str | None = None, source:
         raise ValueError(f"{mod.title} is already installed. Remove it before selecting a different variant.")
     if mod_id == "451629" and not (mods_dir / "308752" / "textures.ini").is_file():
         raise ValueError("Install Innocent Sin HD UI (308752) first. The portrait edits reuse its texture mappings.")
+    if mod_id == "is-hd-fr" and not (mods_dir / "308752" / "textures.ini").is_file():
+        raise ValueError("Install Innocent Sin HD UI (308752) first. The French add-on overlays that pack.")
     if not mod.file_id and source is None:
-        raise ValueError(f"Download the author's archive at {EP_PACK}, then use --archive <ZIP> or <extracted folder>.")
+        source_url = IS_FR_PACK if mod_id == "is-hd-fr" else EP_PACK
+        raise ValueError(f"Download the author's archive at {source_url}, then use --archive <ZIP> or <extracted folder>.")
     mods_dir.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".install-", dir=mods_dir) as temporary:
         work = Path(temporary)
@@ -351,14 +362,17 @@ def show_manager(profile: str) -> None:
 
     def source_page():
         key = catalog[selection.get()]
-        webbrowser.open(f"https://gamebanana.com/mods/{key}" if MODS[key].file_id else EP_PACK)
+        url = (f"https://gamebanana.com/mods/{key}" if MODS[key].file_id
+               else (IS_FR_PACK if key == "is-hd-fr" else EP_PACK))
+        webbrowser.open(url)
 
     def install_selected():
         key = catalog[selection.get()]
         path = None
         if not MODS[key].file_id:
-            path = filedialog.askopenfilename(title="Select the ZIP downloaded from the PPSSPP forum",
-                                              filetypes=[("ZIP archives", "*.zip")])
+            title = ("Select the French HD add-on ZIP downloaded from GitHub"
+                     if key == "is-hd-fr" else "Select the ZIP downloaded from the PPSSPP forum")
+            path = filedialog.askopenfilename(title=title, filetypes=[("ZIP archives", "*.zip")])
             if not path:
                 return
         selection.state(["disabled"])

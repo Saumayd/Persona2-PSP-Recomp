@@ -146,6 +146,7 @@ constexpr float kPanelH = 266.0f;
     case 4: return "4xBRZ (Ultra)";
     case 5: return "MMPX 2x (Pixel Art)";
     case 6: return "Eagle 2x (Bevel)";
+    case 7: return "HD Detail 2x (Smooth)";
     case 0:
     default: return "Off";
     }
@@ -552,7 +553,7 @@ void SdlHost::load_config() {
         else if (key == "internal_scale") settings_.internal_scale = std::clamp(val, 1, 4);
         else if (key == "hd_textures") settings_.hd_textures = (val != 0);
         else if (key == "xbrz_scale") {
-            settings_.xbrz_scale = (val == 2 || val == 3 || val == 4 || val == 5 || val == 6) ? val : 0;
+            settings_.xbrz_scale = (val >= 2 && val <= 7) ? val : 0;
         }
         else if (key == "shader_preset") settings_.shader_preset = std::clamp(val, 0, 8);
         else if (key == "audio_quality") settings_.audio_quality = std::clamp(val, 0, 1);
@@ -1248,7 +1249,7 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
     }
     if (const char *xbrz_env = std::getenv("P2_XBRZ"); xbrz_env != nullptr && xbrz_env[0] != '\0') {
         const int xv = std::atoi(xbrz_env);
-        settings_.xbrz_scale = (xv == 2 || xv == 3 || xv == 4 || xv == 5 || xv == 6) ? xv : 0;
+        settings_.xbrz_scale = (xv >= 2 && xv <= 7) ? xv : 0;
         skip_auto_save_ = true;
     }
     if (const char *aa_env = std::getenv("P2_AA"); aa_env != nullptr && aa_env[0] != '\0') {
@@ -1392,10 +1393,10 @@ void SdlHost::adjust_menu_item(int index, int delta) {
         case 1: settings_.internal_scale = std::clamp(wrap_index(settings_.internal_scale - 1, delta, 4) + 1, 1, 4); break;
         case 2: settings_.hd_textures = !settings_.hd_textures; break;
         case 3: {
-            constexpr std::array<int, 6> kFilterOrder{0, 2, 3, 4, 5, 6};
+            constexpr std::array<int, 7> kFilterOrder{0, 2, 3, 4, 5, 6, 7};
             int pos = 0;
-            for (int k = 0; k < 6; ++k) if (kFilterOrder[static_cast<std::size_t>(k)] == settings_.xbrz_scale) pos = k;
-            settings_.xbrz_scale = kFilterOrder[static_cast<std::size_t>(wrap_index(pos, delta, 6))];
+            for (int k = 0; k < 7; ++k) if (kFilterOrder[static_cast<std::size_t>(k)] == settings_.xbrz_scale) pos = k;
+            settings_.xbrz_scale = kFilterOrder[static_cast<std::size_t>(wrap_index(pos, delta, 7))];
             break;
         }
         case 4: settings_.shader_preset = wrap_index(settings_.shader_preset, delta, 9); break;
@@ -2676,9 +2677,9 @@ void SdlHost::render_overlay(int backend_kind) {
                     if (!settings_.hd_textures) {
                         std::snprintf(val_buf, sizeof(val_buf), "< Off >");
                     } else if (cnt > 0u) {
-                        std::snprintf(val_buf, sizeof(val_buf), "< On (Built-in + %zu PNG) >", cnt);
+                        std::snprintf(val_buf, sizeof(val_buf), "< On (%zu PNG) >", cnt);
                     } else {
-                        std::snprintf(val_buf, sizeof(val_buf), "< On (Built-in 2x HD) >");
+                        std::snprintf(val_buf, sizeof(val_buf), "< On (No pack) >");
                     }
                     break;
                 }

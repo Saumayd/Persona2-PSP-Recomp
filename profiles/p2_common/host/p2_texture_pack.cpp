@@ -172,6 +172,26 @@ constexpr std::uint64_t kXxh64Prime5 = 0x27D4EB2F165667C5ull;
     return s;
 }
 
+[[nodiscard]] std::string normalize_rel_lower(const std::filesystem::path &rel) {
+    std::string s = rel.generic_string();
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+[[nodiscard]] std::unordered_map<std::string, std::filesystem::path> index_files_lower(
+    const std::filesystem::path &root) {
+    std::unordered_map<std::string, std::filesystem::path> files;
+    std::error_code ec;
+    for (const auto &entry : std::filesystem::recursive_directory_iterator(root, ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file(ec)) continue;
+        const auto rel = std::filesystem::relative(entry.path(), root, ec);
+        if (ec || rel.empty() || to_lower_trim(rel.begin()->string()) == "dump") continue;
+        files.emplace(normalize_rel_lower(rel), entry.path());
+    }
+    return files;
+}
+
 [[nodiscard]] std::uint32_t texture_data_bytes(const TextureState &tex) noexcept {
     const std::uint32_t stride = tex.buffer_width != 0u ? tex.buffer_width : tex.width;
     const std::uint32_t h = tex.height;
@@ -336,7 +356,7 @@ void TexturePackManager::initialize(const std::string &game_title, const std::fi
         scan_with_subfolders(std::filesystem::path(unix_home) / "Documents" / "Persona2" / "textures");
     }
     if (game_title.find("Innocent Sin") != std::string::npos) {
-        for (const char *id : {"308752", "451629", "376821"}) scan_mod(mods_dir / id);
+        for (const char *id : {"308752", "451629", "is-hd-fr", "376821"}) scan_mod(mods_dir / id);
     } else if (game_title.find("Eternal Punishment") != std::string::npos) {
         for (const char *id : {"ep-ppsspp", "489695"}) scan_mod(mods_dir / id);
     }
@@ -356,15 +376,35 @@ void TexturePackManager::initialize(const std::string &game_title, const std::fi
     initialized_ = true;
 }
 
+std::filesystem::path TexturePackManager::mapped_path(const std::string &key) const {
+    const auto it = hash_map_.find(to_lower_trim(key));
+    if (it == hash_map_.end() || it->second >= entries_.size()) return {};
+    return entries_[it->second].path;
+}
+
 void TexturePackManager::scan_mod(const std::filesystem::path &root) {
     std::error_code ec;
     if (!std::filesystem::is_directory(root, ec)) return;
+    std::unordered_map<std::string, std::filesystem::path> root_files_lower;
+    bool root_index_built = false;
     // Overlay-only packs ship replacements using the base pack's relative filenames.
     for (auto &entry : entries_) {
-        if (!entry.relative_path.empty() && std::filesystem::is_regular_file(root / entry.relative_path, ec))
-            entry.path = root / entry.relative_path;
+        if (entry.relative_path.empty()) continue;
+        const std::filesystem::path candidate = root / entry.relative_path;
+        if (std::filesystem::is_regular_file(candidate, ec)) {
+            entry.path = candidate;
+            continue;
+        }
+        if (!root_index_built) {
+            root_files_lower = index_files_lower(root);
+            root_index_built = true;
+        }
+        if (const auto it = root_files_lower.find(normalize_rel_lower(entry.relative_path));
+            it != root_files_lower.end()) {
+            entry.path = it->second;
+        }
     }
-    scan_directory_root(root);
+    scan_directory_root(root, true);
     std::cout << "[texpack] Installed mod: " << root.filename().string() << "\n";
 }
 
@@ -385,13 +425,13 @@ void TexturePackManager::shutdown() {
     initialized_ = false;
 }
 
-void TexturePackManager::scan_directory_root(const std::filesystem::path &root) {
+void TexturePackManager::scan_directory_root(const std::filesystem::path &root, bool allow_existing_entries) {
     std::error_code ec;
     if (!std::filesystem::exists(root, ec) || !std::filesystem::is_directory(root, ec)) return;
 
     const auto ini = root / "textures.ini";
     if (std::filesystem::exists(ini, ec)) {
-        parse_textures_ini(ini, root);
+        parse_textures_ini(ini, root, allow_existing_entries);
     }
 
     for (const auto &entry : std::filesystem::recursive_directory_iterator(root, ec)) {
@@ -419,12 +459,24 @@ void TexturePackManager::scan_directory_root(const std::filesystem::path &root) 
     }
 }
 
-void TexturePackManager::parse_textures_ini(const std::filesystem::path &ini_path, const std::filesystem::path &pack_root) {
+void TexturePackManager::parse_textures_ini(const std::filesystem::path &ini_path, const std::filesystem::path &pack_root,
+    bool allow_existing_entries) {
     std::ifstream in(ini_path);
     if (!in) return;
     std::string section;
     std::string line;
     std::unordered_map<std::string, std::size_t> by_file;
+    std::unordered_map<std::string, std::size_t> by_rel_lower;
+    if (allow_existing_entries) {
+        for (std::size_t i = 0u; i < entries_.size(); ++i) {
+            by_file.emplace(normalize_rel_lower(entries_[i].path), i);
+            if (!entries_[i].relative_path.empty()) {
+                by_rel_lower.emplace(normalize_rel_lower(entries_[i].relative_path), i);
+            }
+        }
+    }
+    std::unordered_map<std::string, std::filesystem::path> pack_files_lower;
+    bool pack_index_built = false;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         const auto hash_pos = line.find('#');
@@ -446,10 +498,26 @@ void TexturePackManager::parse_textures_ini(const std::filesystem::path &ini_pat
             std::replace(v.begin(), v.end(), '\\', '/');
             const std::filesystem::path relative(v);
             if (relative.has_root_path() || std::find(relative.begin(), relative.end(), "..") != relative.end()) continue;
+            const std::string rel_lower = normalize_rel_lower(relative);
             std::filesystem::path tex_path = pack_root / relative;
             std::error_code ec;
-            if (!std::filesystem::is_regular_file(tex_path, ec)) continue;
-            const std::string norm_path = tex_path.generic_string();
+            if (!std::filesystem::is_regular_file(tex_path, ec)) {
+                if (!pack_index_built) {
+                    pack_files_lower = index_files_lower(pack_root);
+                    pack_index_built = true;
+                }
+                if (const auto it_case = pack_files_lower.find(rel_lower); it_case != pack_files_lower.end()) {
+                    tex_path = it_case->second;
+                } else if (allow_existing_entries) {
+                    if (const auto it_base = by_rel_lower.find(rel_lower); it_base != by_rel_lower.end()) {
+                        hash_map_[k] = it_base->second;
+                    }
+                    continue;
+                } else {
+                    continue;
+                }
+            }
+            const std::string norm_path = normalize_rel_lower(tex_path);
             auto it_file = by_file.find(norm_path);
             std::size_t idx{};
             if (it_file != by_file.end()) {
@@ -462,6 +530,7 @@ void TexturePackManager::parse_textures_ini(const std::filesystem::path &ini_pat
                 idx = entries_.size();
                 entries_.push_back(std::move(pe));
                 by_file.emplace(norm_path, idx);
+                by_rel_lower.emplace(rel_lower, idx);
             }
             hash_map_[k] = idx;
         }
