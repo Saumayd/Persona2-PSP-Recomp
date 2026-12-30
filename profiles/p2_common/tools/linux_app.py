@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Linux desktop front end for the Persona 2 PSP recompiler (Windows v1.2 feature parity)."""
+"""Linux desktop front end for the Persona 2 PSP recompiler (Windows v1.2.1 feature parity)."""
 
 from __future__ import annotations
 
@@ -124,11 +124,23 @@ def video_test_env(base_env: dict[str, str], mode: str) -> dict[str, str]:
 
 def distro_install_hint(missing: list[str]) -> str:
     if shutil.which("apt-get"):
-        return "Debian/Ubuntu: sudo apt install python3 python3-tk build-essential cmake ninja-build libsdl3-dev libavcodec-dev libavutil-dev glslang-tools xdelta3 p7zip-full python3-pycryptodome"
+        return (
+            "Debian/Ubuntu: sudo apt install python3 python3-tk build-essential cmake ninja-build "
+            "libavcodec-dev libavutil-dev glslang-tools xdelta3 p7zip-full python3-pycryptodome\n"
+            "Optional (skip if unavailable — SDL3 3.4.16 builds automatically from source): libsdl3-dev\n"
+            "Recommended for SDL3 source builds: libx11-dev libxext-dev libxrandr-dev libxcursor-dev "
+            "libxi-dev libxfixes-dev libxss-dev libwayland-dev libxkbcommon-dev libasound2-dev libpulse-dev libvulkan-dev"
+        )
     if shutil.which("dnf"):
-        return "Fedora: sudo dnf install python3 python3-tkinter gcc-c++ cmake ninja-build SDL3-devel ffmpeg-devel glslang xdelta p7zip python3-pycryptodomex"
+        return (
+            "Fedora: sudo dnf install python3 python3-tkinter gcc-c++ cmake ninja-build "
+            "SDL3-devel ffmpeg-devel glslang xdelta p7zip python3-pycryptodomex"
+        )
     if shutil.which("pacman"):
-        return "Arch: sudo pacman -S python tk base-devel cmake ninja sdl3 ffmpeg glslang xdelta3 7zip python-pycryptodome"
+        return (
+            "Arch: sudo pacman -S python tk base-devel cmake ninja sdl3 ffmpeg glslang "
+            "xdelta3 7zip python-pycryptodome"
+        )
     return "Missing: " + ", ".join(missing) + ". See LINUX_SETUP.md for package names."
 
 
@@ -184,7 +196,7 @@ class App:
         self.cancelled = False
         self.lines = []
 
-        root.title("Persona 2  •  Linux Recompiler v1.2")
+        root.title("Persona 2  •  Linux Recompiler v1.2.1")
         root.configure(bg=BG)
         root.minsize(760, 720)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -192,9 +204,9 @@ class App:
 
         main = tk.Frame(root, bg=BG, padx=22, pady=14)
         main.pack(fill="both", expand=True)
-        self.label(main, "PERSONA  2     /     LINUX     •     v1.2", "#ff809d", 10, True)
+        self.label(main, "PERSONA  2     /     LINUX     •     v1.2.1", "#ff809d", 10, True)
         self.label(main, "Build your game", INK, 22, True)
-        self.label(main, "Full Windows feature parity: FSR 1.0 + 6 AA modes, HD textures, French v1.2.1, cheats, Auto-Save & restoration.").pack_configure(pady=(0, 8))
+        self.label(main, "Windows feature parity: FSR 1.0 + 6 AA modes, HD textures, French v1.2.1, Auto-Save & auto SDL3 fallback.").pack_configure(pady=(0, 8))
 
         card = tk.Frame(main, bg=PANEL, padx=14, pady=8)
         card.pack(fill="x")

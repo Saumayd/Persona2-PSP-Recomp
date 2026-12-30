@@ -1,7 +1,7 @@
-# Building Persona 2 on Linux (v1.2)
+# Building Persona 2 on Linux (v1.2.1)
 
 The native Linux desktop app and command-line builder bring the Linux port up to
-feature parity with the Windows v1.2 recompiler:
+feature parity with the Windows v1.2.1 recompiler:
 
 - **Graphics & AA:** Vulkan (default) and software renderers, reimplemented
   multi-pass FSR 1.0 (12-tap EASU / 4-tap RGSS downsample / output-space RCAS),
@@ -23,14 +23,27 @@ feature parity with the Windows v1.2 recompiler:
 
 ### Dependencies
 
-Core build dependencies (Debian/Ubuntu package names when SDL3 is available in
-your repositories):
+Core build dependencies (Debian/Ubuntu package names — works on Ubuntu 24.04 LTS,
+Debian Stable, Mint, and SteamOS too because `build_linux.py` automatically
+downloads, verifies, and builds pinned **SDL3 3.4.16** from source when system
+`libsdl3-dev` is absent):
 
 ```sh
-python3 python3-tk build-essential cmake ninja-build libsdl3-dev \
+python3 python3-tk build-essential cmake ninja-build \
 libavcodec-dev libavutil-dev glslang-tools xdg-utils git libssl-dev \
 zlib1g-dev ca-certificates
 ```
+
+If your distro lacks `libsdl3-dev`, install the windowing/audio/Vulkan headers so
+the automatic SDL3 source build enables desktop display and audio drivers:
+
+```sh
+libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
+libxss-dev libwayland-dev libxkbcommon-dev libasound2-dev libpulse-dev libvulkan-dev
+```
+
+(Pass `--sdl3-dir /path/to/SDL3` to use a custom SDL3 prefix, or
+`--no-sdl3-fallback` to fail if system `libsdl3-dev` is missing.)
 
 Optional patch tools:
 

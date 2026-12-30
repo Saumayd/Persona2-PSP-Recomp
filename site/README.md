@@ -1,14 +1,12 @@
-# Yakumo website
+# Persona 2 (PSP) Recompiler Website
 
-This directory contains the static website published through GitHub Pages.
-It uses plain HTML, CSS and JavaScript so it works under the repository's
-`/Yakumo/` project path without a build step.
+Static site published through GitHub Pages using plain HTML, CSS, and JavaScript
+(no build step required).
 
-Preview it from the repository root:
+Preview locally from the repository root:
 
 ```sh
 python3 -m http.server 4173 --directory site
 ```
 
-Then open `http://localhost:4173/`. The Pages workflow deploys this directory
-after changes reach `main`.
+Then open `http://localhost:4173/`.

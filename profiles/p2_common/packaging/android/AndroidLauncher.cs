@@ -99,7 +99,7 @@ internal sealed class AndroidLauncher : Form
 
     private AndroidLauncher(bool smoke)
     {
-        Text = "Persona 2 PSP Android Recompiler  •  v1.2";
+        Text = "Persona 2 PSP Android Recompiler  •  v1.2.1";
         if (File.Exists(Inspector)) Icon = Icon.ExtractAssociatedIcon(Inspector);
         BackColor = Background;
         ForeColor = Foreground;

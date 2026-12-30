@@ -52,7 +52,7 @@ tabs.forEach((tab, index) => {
 const versionLabel = document.getElementById("release-version");
 const releaseButton = document.getElementById("release-button");
 
-fetch("https://api.github.com/repos/TeamGDB/Yakumo/releases/latest", {
+fetch("https://api.github.com/repos/Saumayd/Persona2-PSP-Recomp/releases/latest", {
   headers: { Accept: "application/vnd.github+json" },
 })
   .then((response) => {

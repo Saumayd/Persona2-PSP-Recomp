@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string]$InspectorBuild,
-    [string]$Output = "out/releases/Persona2-PSP-Android-Recompiler-v1.2-win64.zip"
+    [string]$Output = "out/releases/Persona2-PSP-Android-Recompiler-v1.2.1-win64.zip"
 )
 
 $ErrorActionPreference = "Stop"

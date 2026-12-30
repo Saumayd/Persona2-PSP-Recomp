@@ -82,3 +82,59 @@ class LinuxBuildTests(unittest.TestCase):
                 build_linux.check_patch_tools({"portraits"}, None, None)
             with self.assertRaisesRegex(ValueError, "SLPS-02100"):
                 build_linux.check_patch_tools({"uncensored"}, None, None)
+
+    def test_sdl3_detection_fallback_and_rpath(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            entry = build_linux.load_sdl3_source_entry()
+            self.assertEqual(entry["tag"], "3.4.16")
+            self.assertTrue(entry["url"].startswith("https://github.com/libsdl-org/SDL/"))
+
+            custom = root / "custom-sdl"
+            cmake_dir = custom / "lib/cmake/SDL3"
+            cmake_dir.mkdir(parents=True)
+            (cmake_dir / "SDL3Config.cmake").write_text("# fixture\n", encoding="utf-8")
+            self.assertEqual(build_linux.detect_system_sdl3(custom), cmake_dir.resolve())
+            self.assertEqual(build_linux.ensure_sdl3(root, 2, custom, True), (cmake_dir.resolve(), False))
+
+            with patch.object(build_linux, "detect_system_sdl3", return_value=None):
+                with self.assertRaisesRegex(ValueError, "no-sdl3-fallback"):
+                    build_linux.ensure_sdl3(root, 2, None, False)
+                with patch.object(build_linux, "build_sdl3_from_source", return_value=cmake_dir.resolve()) as mock_build:
+                    self.assertEqual(build_linux.ensure_sdl3(root, 4, None, True), (cmake_dir.resolve(), True))
+                    mock_build.assert_called_once_with(root, 4)
+
+            dump = root / "p2is.iso"
+            make_iso(dump, "ULUS-10584", b"synthetic")
+            install = root / "p2is"
+            tool = install / "compiler/psp_recomp"
+            tool.parent.mkdir(parents=True)
+            tool.write_bytes(b"compiler fixture")
+            args = SimpleNamespace(pspdecrypt=None, saves=None, jobs=2, sdl3_dir=cmake_dir)
+            commands = []
+
+            def record(command, **kwargs):
+                commands.append(command)
+                if command[0] == tool:
+                    (command[-1] / "generated_registry.cpp").touch()
+
+            with patch.object(build_linux, "run", side_effect=record):
+                build_linux.build_install(args, dump, "p2is", install)
+
+            self.assertTrue(any(f"-DSDL3_DIR={cmake_dir.resolve()}" in cmd for cmd in commands))
+            self.assertTrue(any(f"-DCMAKE_PREFIX_PATH={custom.resolve()}" in cmd for cmd in commands))
+            self.assertTrue(any(f"-DCMAKE_BUILD_RPATH={(custom / 'lib').resolve()}" in cmd for cmd in commands))
+
+    def test_sdl3_source_build_reuses_cached_install(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            entry = {"tag": "3.4.16", "url": "https://github.com/libsdl-org/SDL/fake.tar.gz", "sha256": "0" * 64}
+            prefix = root / "Toolchain/sdl3-3.4.16"
+            cmake_dir = prefix / "lib/cmake/SDL3"
+            cmake_dir.mkdir(parents=True)
+            (cmake_dir / "SDL3Config.cmake").write_text("# cached\n", encoding="utf-8")
+            (prefix / ".ready").write_text("0" * 64 + "\n", encoding="ascii")
+            with patch.object(build_linux, "download_sdl3_source") as dl, patch.object(build_linux, "run") as run_mock:
+                self.assertEqual(build_linux.build_sdl3_from_source(root, 2, entry), cmake_dir.resolve())
+                dl.assert_not_called()
+                run_mock.assert_not_called()

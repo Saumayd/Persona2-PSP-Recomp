@@ -36,11 +36,19 @@ internal sealed class SetupLauncher : Form
         public Label Detail;
     }
 
+    private sealed class InstalledGame
+    {
+        public string Label;
+        public string ExePath;
+        public override string ToString() { return Label; }
+    }
+
     private readonly TextBox dump = new TextBox();
     private readonly TextBox saves = new TextBox();
     private string decryptScript = "";
     private string decryptPython = "";
     private string psxBin = "";
+    private readonly ComboBox gameList = new ComboBox();
     private readonly TextBox log = new TextBox();
     private readonly Label status = new Label();
     private readonly Label patchHint = new Label();
@@ -49,6 +57,8 @@ internal sealed class SetupLauncher : Form
     private readonly Button build = new Button();
     private readonly Button play = new Button();
     private readonly Button video = new Button();
+    private readonly Button backupBtn = new Button();
+    private readonly Button folder = new Button();
     private readonly Font patchTitleFont;
     private readonly Font patchDetailFont;
     private string stage, firstError;
@@ -97,7 +107,7 @@ internal sealed class SetupLauncher : Form
 
     private SetupLauncher(bool smoke)
     {
-        Text = "Persona 2 PSP Recompiler  •  v1.2";
+        Text = "Persona 2 PSP Recompiler  •  v1.2.1";
         if (File.Exists(Inspector)) Icon = Icon.ExtractAssociatedIcon(Inspector);
         BackColor = Background;
         ForeColor = Foreground;
@@ -105,8 +115,8 @@ internal sealed class SetupLauncher : Form
         patchTitleFont = new Font(Font, FontStyle.Bold);
         patchDetailFont = new Font(Font.FontFamily, 9f);
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(820, 745);
-        ClientSize = new Size(940, 760);
+        MinimumSize = new Size(840, 790);
+        ClientSize = new Size(950, 800);
         AutoScaleMode = AutoScaleMode.Dpi;
 
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(25), ColumnCount = 2, RowCount = 2 };
@@ -117,11 +127,16 @@ internal sealed class SetupLauncher : Form
         Controls.Add(root);
 
         var header = new Panel { Dock = DockStyle.Fill };
-        header.Controls.Add(Title("Persona 2 PSP Recompiler", 27, Foreground, 0, 0, 730));
+        header.Controls.Add(Title("Persona 2 PSP Recompiler", 27, Foreground, 0, 0, 600));
         header.Controls.Add(Title("1   Choose ISO      /      2   Select patches      /      3   Build and play", 11, Secondary, 0, 51, 570));
+        var copyDiag = new Button();
+        ConfigureButton(copyDiag, "Copy diagnostics", 136, false);
+        copyDiag.Location = new Point(header.Width - 282, 9);
+        copyDiag.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        copyDiag.Click += delegate { CopyDiagnostics(); };
         var logs = new Button();
-        ConfigureButton(logs, "Open setup log", 145, false);
-        logs.Location = new Point(header.Width - 150, 9);
+        ConfigureButton(logs, "Open setup log", 136, false);
+        logs.Location = new Point(header.Width - 138, 9);
         logs.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         logs.Click += delegate {
             string file = Path.Combine(Work, "Setup.log");
@@ -129,7 +144,9 @@ internal sealed class SetupLauncher : Form
             try { Process.Start(new ProcessStartInfo(file) { UseShellExecute = true }); }
             catch (Exception ex) { status.Text = ex.Message; }
         };
+        header.Controls.Add(copyDiag);
         header.Controls.Add(logs);
+        copyDiag.BringToFront();
         logs.BringToFront();
         root.Controls.Add(header, 0, 0);
         root.SetColumnSpan(header, 2);
@@ -187,7 +204,7 @@ internal sealed class SetupLauncher : Form
         patchHint.Margin = new Padding(0, 0, 0, 4);
         form.Controls.Add(patchHint);
         choices.Dock = DockStyle.Top;
-        choices.Height = 220;
+        choices.Height = 196;
         choices.BackColor = PanelColor;
         choices.Padding = new Padding(6);
         choices.AutoScroll = true;
@@ -219,23 +236,29 @@ internal sealed class SetupLauncher : Form
         AddPatch(choices, "autosave", "Auto-Save & Quick-Resume", "p2is|p2ep",
             "Enables periodic auto-saves, quick-save (F5) and quick-load (F9).");
         form.Controls.Add(choices);
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 51, Padding = new Padding(0, 5, 0, 1) };
-        ConfigureButton(build, "Build game", 104, true);
-        ConfigureButton(play, "Play last build", 112, false);
-        var backup = new Button();
-        ConfigureButton(backup, "Backup saves", 108, false);
-        backup.Click += delegate { BackupSaves(); };
-        inputButtons.Add(backup);
-        var folder = new Button();
-        ConfigureButton(folder, "Open folder", 104, false);
-        ConfigureButton(video, "Video test", 92, false);
+        form.Controls.Add(new Label { Text = "Installed games", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Margin = new Padding(0, 6, 0, 0) });
+        gameList.Dock = DockStyle.Top;
+        gameList.DropDownStyle = ComboBoxStyle.DropDownList;
+        gameList.BackColor = PanelColor;
+        gameList.ForeColor = Foreground;
+        gameList.FlatStyle = FlatStyle.Flat;
+        gameList.Margin = new Padding(0, 2, 0, 2);
+        gameList.SelectedIndexChanged += delegate { UpdateGameButtons(); };
+        form.Controls.Add(gameList);
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, Padding = new Padding(0, 5, 0, 1) };
+        ConfigureButton(build, "Build game", 108, true);
+        ConfigureButton(play, "Play", 92, false);
+        ConfigureButton(backupBtn, "Backup saves", 112, false);
+        backupBtn.Click += delegate { BackupSaves(); };
+        ConfigureButton(folder, "Open folder", 108, false);
+        ConfigureButton(video, "Video test", 96, false);
         video.Click += delegate {
             var options = new ContextMenuStrip();
-            options.Items.Add("Last build • Neutral Vulkan", null, delegate { OpenBuild(true, "P2_VULKAN"); });
-            options.Items.Add("Last build • Software rendering", null, delegate { OpenBuild(true, "P2_SW_GPU"); });
+            options.Items.Add("Selected build • Neutral Vulkan", null, delegate { OpenBuild(true, "P2_VULKAN"); });
+            options.Items.Add("Selected build • Software rendering", null, delegate { OpenBuild(true, "P2_SW_GPU"); });
             options.Show(video, 0, video.Height);
         };
-        actions.Controls.AddRange(new Control[] { build, play, video, backup, folder });
+        actions.Controls.AddRange(new Control[] { build, play, video, backupBtn, folder });
         build.Click += StartBuild;
         play.Click += delegate { OpenBuild(true); };
         folder.Click += delegate {
@@ -245,7 +268,7 @@ internal sealed class SetupLauncher : Form
         build.EnabledChanged += delegate {
             folder.Text = worker == null ? "Open folder" : "Cancel build";
         };
-        play.Enabled = LastGame() != null;
+        RefreshGames(null);
         form.Controls.Add(actions);
         status.Dock = DockStyle.Top;
         status.Height = 30;
@@ -461,7 +484,7 @@ internal sealed class SetupLauncher : Form
         choices.ResumeLayout(false);
         LayoutPatchCards();
         build.Enabled = hasIso && worker == null;
-        play.Enabled = video.Enabled = worker == null && LastGame() != null;
+        UpdateGameButtons();
     }
 
     private void ChooseDump(object sender, EventArgs e)
@@ -552,7 +575,7 @@ internal sealed class SetupLauncher : Form
             cancelled = false;
             stage = "Starting setup";
             firstError = null;
-            buildLog.WriteLine("Persona 2 Recompiler v1.2 | " + disc + " | " + DateTime.Now.ToString("s"));
+            buildLog.WriteLine("Persona 2 Recompiler v1.2.1 | " + disc + " | " + DateTime.Now.ToString("s"));
             log.Clear();
             progress.Value = 0;
             status.Text = "Starting setup";
@@ -560,6 +583,7 @@ internal sealed class SetupLauncher : Form
             worker.BeginOutputReadLine();
             worker.BeginErrorReadLine();
             foreach (Button button in inputButtons) button.Enabled = false;
+            gameList.Enabled = false;
             RefreshPatches();
         }
         catch (Exception exc)
@@ -593,6 +617,13 @@ internal sealed class SetupLauncher : Form
         if (e.Data == null || IsDisposed) return;
         BeginInvoke(new Action(delegate
         {
+            if (e.Data.StartsWith("##dl|", StringComparison.Ordinal))
+            {
+                string[] dl = e.Data.Split(new[] { '|' }, 4);
+                if (dl.Length >= 3)
+                    status.Text = dl[1] + "  \u2014  " + dl[2];
+                return;
+            }
             if (buildLog != null) buildLog.WriteLine(e.Data);
             if (firstError == null && Regex.IsMatch(e.Data, @"^(CMake Error|Setup failed:|Unable to unpack|Could not download)|: (fatal )?error:|preprocessing failed", RegexOptions.IgnoreCase))
                 firstError = e.Data;
@@ -642,11 +673,11 @@ internal sealed class SetupLauncher : Form
             if (buildLog != null) { buildLog.Dispose(); buildLog = null; }
             worker = null;
             foreach (Button button in inputButtons) button.Enabled = true;
+            RefreshGames(code == 0 ? LastGame() : null);
             RefreshPatches();
-            play.Enabled = LastGame() != null;
             build.Text = code == 0 ? "Build game" : "Retry build";
-            status.Text = code == 0 ? "Build complete. Select Play last build." :
-                cancelled ? "Cancelled. Verified downloads are kept." : "Build failed (exit " + code + "). Open setup log for details.";
+            status.Text = code == 0 ? "Build complete. Select Play to launch your game." :
+                cancelled ? "Cancelled. Verified downloads are kept." : "Build failed (exit " + code + "). Open setup log or Copy diagnostics.";
             if (code != 0 && !cancelled)
                 log.AppendText(Environment.NewLine + stage + Environment.NewLine +
                     (firstError ?? "Review the preceding output.") + Environment.NewLine +
@@ -676,16 +707,158 @@ internal sealed class SetupLauncher : Form
             CopyDirectory(dir, Path.Combine(targetDir, Path.GetFileName(dir)));
     }
 
+    private static string DescribeMods(string gameDir)
+    {
+        string modsDir = Path.Combine(gameDir, "mods");
+        if (!Directory.Exists(modsDir)) return "";
+        var tags = new List<string>();
+        if (Directory.Exists(Path.Combine(modsDir, "is-hd-fr"))) tags.Add("FR-HD");
+        else if (Directory.Exists(Path.Combine(modsDir, "308752")) || Directory.Exists(Path.Combine(modsDir, "ep-ppsspp"))) tags.Add("HD");
+        if (Directory.Exists(Path.Combine(modsDir, "451629"))) tags.Add("Portraits");
+        if (Directory.Exists(Path.Combine(modsDir, "458681"))) tags.Add("Theatre");
+        if (Directory.Exists(Path.Combine(modsDir, "autosave"))) tags.Add("Auto-Save");
+        return tags.Count == 0 ? "" : " (" + string.Join(", ", tags.ToArray()) + ")";
+    }
+
+    private static List<InstalledGame> ListInstalledGames()
+    {
+        var found = new List<InstalledGame>();
+        string gamesRoot = Path.Combine(Work, "Games");
+        if (!Directory.Exists(gamesRoot)) return found;
+        var dirs = new List<string>(Directory.GetDirectories(gamesRoot));
+        dirs.Sort(StringComparer.OrdinalIgnoreCase);
+        foreach (string dir in dirs)
+        {
+            string name = Path.GetFileName(dir);
+            Match m = Regex.Match(name, @"^(p2is|p2ep)-([0-9a-f]{16})$", RegexOptions.IgnoreCase);
+            if (!m.Success) continue;
+            string prof = m.Groups[1].Value.ToLowerInvariant();
+            string exe = Path.Combine(dir, "build", "bin", prof + ".exe");
+            if (!File.Exists(exe)) continue;
+            string title = prof == "p2is" ? "Innocent Sin" : "Eternal Punishment";
+            string shortId = m.Groups[2].Value.Substring(8, 8).ToLowerInvariant();
+            string mods = DescribeMods(Path.Combine(dir, "build", "bin", "game"));
+            found.Add(new InstalledGame {
+                Label = title + mods + "   \u2022   " + shortId,
+                ExePath = Path.GetFullPath(exe)
+            });
+        }
+        return found;
+    }
+
+    private void RefreshGames(string selectExe)
+    {
+        string target = selectExe;
+        if (target == null)
+        {
+            var current = gameList.SelectedItem as InstalledGame;
+            target = current != null ? current.ExePath : LastGame();
+        }
+        var games = ListInstalledGames();
+        gameList.BeginUpdate();
+        gameList.Items.Clear();
+        int chosen = -1;
+        for (int i = 0; i < games.Count; i++)
+        {
+            gameList.Items.Add(games[i]);
+            if (target != null && string.Equals(games[i].ExePath, Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase))
+                chosen = i;
+        }
+        if (games.Count > 0) gameList.SelectedIndex = chosen >= 0 ? chosen : 0;
+        gameList.EndUpdate();
+        UpdateGameButtons();
+    }
+
+    private void UpdateGameButtons()
+    {
+        bool idle = worker == null;
+        bool hasGame = SelectedGame() != null;
+        gameList.Enabled = idle && gameList.Items.Count > 0;
+        play.Enabled = video.Enabled = backupBtn.Enabled = idle && hasGame;
+        folder.Enabled = !idle || hasGame;
+    }
+
+    private string SelectedGame()
+    {
+        var item = gameList.SelectedItem as InstalledGame;
+        if (item != null && File.Exists(item.ExePath)) return item.ExePath;
+        return LastGame();
+    }
+
+    private static string RedactPaths(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        string output = text;
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string profileDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrEmpty(localAppData))
+            output = Regex.Replace(output, Regex.Escape(localAppData), "%LOCALAPPDATA%", RegexOptions.IgnoreCase);
+        if (!string.IsNullOrEmpty(profileDir))
+            output = Regex.Replace(output, Regex.Escape(profileDir), "%USERPROFILE%", RegexOptions.IgnoreCase);
+        return output;
+    }
+
+    private void CopyDiagnostics()
+    {
+        try
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("Persona 2 PSP Recompiler v1.2.1 Diagnostics");
+            sb.AppendLine("OS: " + Environment.OSVersion + (Environment.Is64BitOperatingSystem ? " (x64)" : " (x86)"));
+            sb.AppendLine(".NET: " + Environment.Version);
+            try
+            {
+                string root = Path.GetPathRoot(Work);
+                var drive = new DriveInfo(root);
+                sb.AppendLine(string.Format("Free space on {0}: {1:N1} GB / {2:N1} GB",
+                    root, drive.AvailableFreeSpace / 1073741824.0, drive.TotalSize / 1073741824.0));
+            }
+            catch (Exception) { }
+            var selectedPatches = new List<string>();
+            foreach (PatchOption option in patches)
+                if (option.Compatible && option.Check.Checked) selectedPatches.Add(option.Key);
+            sb.AppendLine("ISO disc/profile: " + (disc == "" ? "(none)" : disc + " / " + profile));
+            sb.AppendLine("Selected patches: " + (selectedPatches.Count == 0 ? "(none)" : string.Join(", ", selectedPatches.ToArray())));
+            sb.AppendLine("Installed builds: " + ListInstalledGames().Count);
+            if (!string.IsNullOrEmpty(stage)) sb.AppendLine("Last stage: " + stage);
+            if (!string.IsNullOrEmpty(firstError)) sb.AppendLine("First error: " + RedactPaths(firstError));
+            string logFile = Path.Combine(Work, "Setup.log");
+            string tailSource = "";
+            if (File.Exists(logFile))
+            {
+                try
+                {
+                    using (var fs = new FileStream(logFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    using (var sr = new StreamReader(fs, Encoding.UTF8))
+                        tailSource = sr.ReadToEnd();
+                }
+                catch (IOException) { tailSource = log.Text; }
+            }
+            else tailSource = log.Text;
+            if (!string.IsNullOrWhiteSpace(tailSource))
+            {
+                string[] lines = tailSource.Replace("\r\n", "\n").Split('\n');
+                int start = Math.Max(0, lines.Length - 60);
+                sb.AppendLine("--- Setup log tail ---");
+                for (int i = start; i < lines.Length; i++)
+                    sb.AppendLine(RedactPaths(lines[i]));
+            }
+            Clipboard.SetText(sb.ToString());
+            status.Text = "Diagnostics copied to clipboard (personal paths redacted).";
+        }
+        catch (Exception exc) { status.Text = "Could not copy diagnostics: " + exc.Message; }
+    }
+
     private void BackupSaves()
     {
-        string exe = LastGame();
+        string exe = SelectedGame();
         if (exe == null) { status.Text = "Build a game first before backing up saves."; return; }
         string pspDir = Path.Combine(Path.GetDirectoryName(exe), "game", "ms0", "PSP");
         string saveData = Path.Combine(pspDir, "SAVEDATA");
         string autoSave = Path.Combine(pspDir, "AUTOSAVE");
         if (!Directory.Exists(saveData) && !Directory.Exists(autoSave))
         {
-            status.Text = "No SAVEDATA or AUTOSAVE folder found in the last build yet.";
+            status.Text = "No SAVEDATA or AUTOSAVE folder found in the selected build yet.";
             return;
         }
         using (var dialog = new FolderBrowserDialog { Description = "Choose where to save a backup copy of your Persona 2 saves." })
@@ -705,7 +878,7 @@ internal sealed class SetupLauncher : Form
 
     private void OpenBuild(bool launch, string test = null)
     {
-        string exe = LastGame();
+        string exe = SelectedGame();
         if (exe == null) return;
         string folder = Path.GetDirectoryName(exe);
         try {

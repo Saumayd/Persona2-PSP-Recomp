@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Dump,
     [string]$Saves,
     [string]$Patches = "",
@@ -38,6 +38,123 @@ function Test-Asset([string]$Path, [string]$Digest) {
            ((Get-Sha256 $Path) -eq $Digest)
 }
 
+function Get-RemoteContentLength([string]$Url) {
+    try {
+        $headers = & $curl --silent --location --head --connect-timeout 10 --max-time 15 $Url 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $headers) { return 0L }
+        $length = 0L
+        foreach ($line in $headers) {
+            if ($line -match '^\s*content-length:\s*(\d+)\s*$') {
+                $parsed = [long]$Matches[1]
+                if ($parsed -gt 0) { $length = $parsed }
+            }
+        }
+        return $length
+    } catch {
+        return 0L
+    }
+}
+
+function Invoke-CurlDownload(
+    [string]$Label,
+    [string]$Url,
+    [string]$OutputPath,
+    [int]$MaxTime = 1800,
+    [int]$SpeedLimit = 512,
+    [int]$SpeedTime = 90
+) {
+    $totalBytes = Get-RemoteContentLength $Url
+    $totalText = if ($totalBytes -gt 0) { "{0:N1} MB" -f ($totalBytes / 1MB) } else { "" }
+    $errFile = "$OutputPath.err"
+    if (Test-Path -LiteralPath $errFile) { Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue }
+    $psi = [Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $curl
+    $psi.Arguments = "--fail --silent --show-error --location --retry 2 --connect-timeout 30 --speed-limit $SpeedLimit --speed-time $SpeedTime --max-time $MaxTime --stderr `"$errFile`" `"$Url`" --output `"$OutputPath`""
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $proc = [Diagnostics.Process]::Start($psi)
+    $lastLog = [DateTime]::UtcNow
+    try {
+        while (-not $proc.WaitForExit(1500)) {
+            $bytes = 0L
+            if (Test-Path -LiteralPath $OutputPath -PathType Leaf) {
+                $bytes = (Get-Item -LiteralPath $OutputPath).Length
+            }
+            $mb = "{0:N1} MB" -f ($bytes / 1MB)
+            if ($totalBytes -gt 0) {
+                $pct = [Math]::Min(99, [int](($bytes * 100) / $totalBytes))
+                Write-Host "##dl|Downloading $Label|$mb / $totalText ($pct%)|$pct"
+            } else {
+                Write-Host "##dl|Downloading $Label|$mb|"
+            }
+            if (([DateTime]::UtcNow - $lastLog).TotalSeconds -ge 10) {
+                $lastLog = [DateTime]::UtcNow
+                if ($totalBytes -gt 0) {
+                    Write-Host "  $Label progress: $mb / $totalText"
+                } else {
+                    Write-Host "  $Label progress: $mb"
+                }
+            }
+        }
+        $exitCode = $proc.ExitCode
+        if ($exitCode -ne 0 -and (Test-Path -LiteralPath $errFile -PathType Leaf)) {
+            $errText = (Get-Content -LiteralPath $errFile -Raw).Trim()
+            if ($errText) { Write-Warning $errText }
+        }
+        return $exitCode
+    } finally {
+        $proc.Dispose()
+        if (Test-Path -LiteralPath $errFile) { Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+function Invoke-CurlParallel(
+    [string]$Label,
+    [string]$ConfigPath,
+    [string]$DownloadDir,
+    [object[]]$PendingPackages
+) {
+    $errFile = "$ConfigPath.err"
+    if (Test-Path -LiteralPath $errFile) { Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue }
+    $psi = [Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $curl
+    $psi.Arguments = "--parallel --parallel-max 4 --fail --silent --show-error --location --retry 2 --connect-timeout 30 --speed-limit 512 --speed-time 90 --max-time 1800 --stderr `"$errFile`" --config `"$ConfigPath`""
+    $psi.WorkingDirectory = $DownloadDir
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $proc = [Diagnostics.Process]::Start($psi)
+    $total = $PendingPackages.Count
+    $lastLog = [DateTime]::UtcNow
+    try {
+        while (-not $proc.WaitForExit(2000)) {
+            $bytes = 0L
+            $started = 0
+            foreach ($pkg in $PendingPackages) {
+                $partialPath = Join-Path $DownloadDir ($pkg.file + ".partial")
+                if (Test-Path -LiteralPath $partialPath -PathType Leaf) {
+                    $started++
+                    $bytes += (Get-Item -LiteralPath $partialPath).Length
+                }
+            }
+            $mb = "{0:N1} MB" -f ($bytes / 1MB)
+            Write-Host "##dl|$Label|$started/$total files • $mb|"
+            if (([DateTime]::UtcNow - $lastLog).TotalSeconds -ge 12) {
+                $lastLog = [DateTime]::UtcNow
+                Write-Host "  $Label progress: $started/$total files, $mb downloaded"
+            }
+        }
+        $exitCode = $proc.ExitCode
+        if ($exitCode -ne 0 -and (Test-Path -LiteralPath $errFile -PathType Leaf)) {
+            $errText = (Get-Content -LiteralPath $errFile -Raw).Trim()
+            if ($errText) { Write-Warning $errText }
+        }
+        return $exitCode
+    } finally {
+        $proc.Dispose()
+        if (Test-Path -LiteralPath $errFile) { Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 function Get-Asset(
     [string]$Key,
     [string]$FileName,
@@ -51,8 +168,8 @@ function Get-Asset(
     $partial = "$file.$PID.partial"
     try {
         Write-Host "Downloading $Key"
-        & $curl --fail --silent --show-error --location --retry 2 --connect-timeout 30 --speed-limit $SpeedLimit --speed-time $SpeedTime --max-time $MaxTime $asset.url --output $partial
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Asset $partial $asset.sha256)) {
+        $code = Invoke-CurlDownload $Key $asset.url $partial -MaxTime $MaxTime -SpeedLimit $SpeedLimit -SpeedTime $SpeedTime
+        if ($code -ne 0 -or -not (Test-Asset $partial $asset.sha256)) {
             throw "Could not download and verify $Key."
         }
         Move-Item -LiteralPath $partial -Destination $file -Force
@@ -216,14 +333,14 @@ function Install-Portables([string]$Directory) {
         Push-Location -LiteralPath $downloads
         try {
             Write-Host "Downloading $($pending.Count) missing packages. Verified files are reused on retry."
-            & $curl --parallel --parallel-max 4 --fail --silent --show-error --location --retry 2 --connect-timeout 30 --speed-limit 512 --speed-time 90 --max-time 1800 --config $config
+            [void](Invoke-CurlParallel "Downloading Windows toolchain" $config $downloads $pending)
             $failed = @()
             foreach ($package in $pending) {
                 $partial = $package.file + ".partial"
                 if (-not (Test-Asset $partial $package.sha256)) {
                     $mirror = "https://mirror.msys2.org/mingw/ucrt64/" + $package.file
                     Write-Host "Retrying $($package.file) from an alternate mirror"
-                    & $curl --fail --silent --show-error --location --retry 2 --connect-timeout 30 --speed-limit 512 --speed-time 90 --max-time 1800 $mirror --output $partial
+                    [void](Invoke-CurlDownload $package.file $mirror (Join-Path $downloads $partial))
                 }
                 if (-not (Test-Asset $partial $package.sha256)) {
                     $failed += $package.file

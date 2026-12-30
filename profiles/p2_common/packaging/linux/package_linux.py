@@ -121,14 +121,17 @@ def build_deb(stage_root: Path, deb_version: str, out_path: Path) -> None:
             "Architecture: amd64\n"
             "Maintainer: Saumayd <Saumayd@users.noreply.github.com>\n"
             "Depends: python3 (>= 3.10), python3-tk, build-essential, cmake (>= 3.20), ninja-build, "
-            "libsdl3-dev, libavcodec-dev, libavutil-dev, glslang-tools, xdg-utils, git, "
+            "libavcodec-dev, libavutil-dev, glslang-tools, xdg-utils, git, "
             "libssl-dev, zlib1g-dev, ca-certificates\n"
-            "Recommends: xdelta3, p7zip-full | 7zip | libarchive-tools, python3-pycryptodome\n"
+            "Recommends: libsdl3-dev, libx11-dev, libxext-dev, libxrandr-dev, libxcursor-dev, "
+            "libxi-dev, libxfixes-dev, libxss-dev, libwayland-dev, libxkbcommon-dev, "
+            "libasound2-dev, libpulse-dev, libvulkan-dev, "
+            "xdelta3, p7zip-full | 7zip | libarchive-tools, python3-pycryptodome\n"
             "Homepage: https://github.com/Saumayd/Persona2-PSP-Recomp\n"
             "Description: Persona 2 (PSP) native Linux recompiler and launcher\n"
             " Builds Persona 2: Innocent Sin and Eternal Punishment from user-supplied\n"
             " PSP ISO dumps with FSR 1.0, 6 AA modes, HD textures, French v1.2.1,\n"
-            " optional restoration, cheats, and Auto-Save & Quick-Resume.\n",
+            " optional restoration, cheats, Auto-Save, and automatic SDL3 3.4.16 fallback.\n",
             encoding="utf-8",
         )
         subprocess.run(["dpkg-deb", "--build", "--root-owner-group", str(pkg), str(out_path)], check=True)
@@ -136,7 +139,7 @@ def build_deb(stage_root: Path, deb_version: str, out_path: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", default="v1.2", help="Release version label (e.g. v1.2)")
+    parser.add_argument("--version", default="v1.2.1", help="Release version label (e.g. v1.2.1)")
     parser.add_argument("--ref", default="HEAD", help="Git ref to archive")
     parser.add_argument("--out", type=Path, required=True, help="Output directory")
     parser.add_argument("--deb", action="store_true", help="Also build an amd64 .deb via dpkg-deb")

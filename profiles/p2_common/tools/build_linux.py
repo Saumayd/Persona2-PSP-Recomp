@@ -4,15 +4,19 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import hashlib
+import json
 import os
 from pathlib import Path
 import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from types import SimpleNamespace
+import urllib.parse
 
 import p2_mods
 import prepare_p2_iso as prep
@@ -113,6 +117,175 @@ def check_patch_tools(options: set[str], xdelta: Path | None, psx_bin: Path | No
             ) from exc
 
 
+SDL3_MAX_DOWNLOAD = 128 * 1024 * 1024
+SDL3_CONFIG_NAMES = ("SDL3Config.cmake", "sdl3-config.cmake")
+SDL3_SOURCES_JSON = SOURCE / "profiles/p2_common/packaging/android/android_sources.json"
+
+
+def load_sdl3_source_entry() -> dict:
+    data = json.loads(SDL3_SOURCES_JSON.read_text(encoding="utf-8-sig"))
+    entry = data["sdl_src"]
+    if not isinstance(entry, dict) or not {"tag", "url", "sha256"}.issubset(entry):
+        raise ValueError("Invalid sdl_src entry in android_sources.json.")
+    return entry
+
+
+def _has_sdl3_config(directory: Path) -> bool:
+    return any((directory / name).is_file() for name in SDL3_CONFIG_NAMES)
+
+
+def detect_system_sdl3(explicit_dir: Path | None = None) -> Path | None:
+    if explicit_dir is not None:
+        resolved = explicit_dir.resolve()
+        if _has_sdl3_config(resolved):
+            return resolved
+        for sub in ("lib/cmake/SDL3", "lib64/cmake/SDL3", "cmake"):
+            candidate = resolved / sub
+            if _has_sdl3_config(candidate):
+                return candidate
+        raise ValueError(f"No SDL3Config.cmake found in {explicit_dir}.")
+
+    candidates: list[Path] = []
+    env_sdl = os.environ.get("SDL3_DIR")
+    if env_sdl:
+        candidates.append(Path(env_sdl))
+    for prefix in filter(None, os.environ.get("CMAKE_PREFIX_PATH", "").split(os.pathsep)):
+        base = Path(prefix)
+        candidates.extend((base, base / "lib/cmake/SDL3", base / "lib64/cmake/SDL3"))
+
+    for pattern in (
+        "/usr/lib/*-linux-gnu/cmake/SDL3",
+        "/usr/lib64/cmake/SDL3",
+        "/usr/lib/cmake/SDL3",
+        "/usr/local/lib/cmake/SDL3",
+        "/usr/local/lib64/cmake/SDL3",
+    ):
+        candidates.extend(Path(p) for p in sorted(glob.glob(pattern)))
+
+    for candidate in candidates:
+        if _has_sdl3_config(candidate):
+            return candidate.resolve()
+    return None
+
+
+def has_linux_display_headers() -> bool:
+    return any(
+        Path(header).is_file()
+        for header in (
+            "/usr/include/X11/Xlib.h",
+            "/usr/include/wayland-client.h",
+            "/usr/local/include/X11/Xlib.h",
+            "/usr/local/include/wayland-client.h",
+        )
+    )
+
+
+def download_sdl3_source(cache: Path, entry: dict) -> Path:
+    tag = str(entry["tag"])
+    name = f"SDL3-{tag}.tar.gz"
+    target = cache / name
+    if target.is_file() and prep.sha256_file(target) == entry["sha256"]:
+        return target
+    host = urllib.parse.urlsplit(entry["url"]).hostname or ""
+    if host != "github.com":
+        raise ValueError(f"Unexpected SDL3 download host: {host}")
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".sdl3-dl-", dir=cache) as temporary:
+        part = Path(temporary) / name
+        with p2_mods.urlopen(
+            entry["url"],
+            headers={"User-Agent": "Persona2Recompiler/1.2.1"},
+            timeout=120,
+        ) as stream, part.open("wb") as output:
+            total = 0
+            while chunk := stream.read(1024 * 1024):
+                total += len(chunk)
+                if total > SDL3_MAX_DOWNLOAD:
+                    raise ValueError("SDL3 source download exceeds the expected size limit.")
+                output.write(chunk)
+        if prep.sha256_file(part) != entry["sha256"]:
+            raise ValueError(f"The {name} download failed its SHA-256 check.")
+        os.replace(part, target)
+    return target
+
+
+def _extract_tar_safely(archive: Path, destination: Path) -> None:
+    with tarfile.open(archive, "r:gz") as tf:
+        if hasattr(tarfile, "data_filter"):
+            tf.extractall(destination, filter="data")
+            return
+        root = destination.resolve()
+        for member in tf.getmembers():
+            target = (root / member.name).resolve()
+            if target != root and root not in target.parents:
+                raise ValueError(f"Unsafe archive member path: {member.name}")
+        tf.extractall(destination)
+
+
+def build_sdl3_from_source(work_root: Path, jobs: int, entry: dict | None = None) -> Path:
+    info = entry or load_sdl3_source_entry()
+    tag = str(info["tag"])
+    prefix = work_root / "Toolchain" / f"sdl3-{tag}"
+    cmake_dir = prefix / "lib/cmake/SDL3"
+    marker = prefix / ".ready"
+    if _has_sdl3_config(cmake_dir) and marker.is_file():
+        return cmake_dir.resolve()
+
+    if not has_linux_display_headers():
+        print(
+            "Warning: X11/Wayland development headers were not found under /usr/include. "
+            "Install libx11-dev/libwayland-dev (plus audio/Vulkan dev headers) so SDL3 builds with desktop window support.",
+            flush=True,
+        )
+
+    progress(46, f"Downloading SDL3 {tag} source (system libsdl3-dev not found)")
+    archive = download_sdl3_source(work_root / "Downloads", info)
+    prefix.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".sdl3-build-", dir=prefix.parent) as temporary:
+        stage = Path(temporary)
+        src_root = stage / "src"
+        bld_root = stage / "build"
+        src_root.mkdir()
+        _extract_tar_safely(archive, src_root)
+        candidates = [p for p in src_root.iterdir() if p.is_dir() and (p / "CMakeLists.txt").is_file()]
+        if len(candidates) != 1:
+            raise ValueError(f"Unexpected SDL3 {tag} archive layout.")
+        progress(47, f"Building SDL3 {tag} from source")
+        run([
+            "cmake", "-S", candidates[0], "-B", bld_root, "-G", "Ninja",
+            "-DCMAKE_BUILD_TYPE=Release",
+            f"-DCMAKE_INSTALL_PREFIX={prefix}",
+            "-DCMAKE_INSTALL_LIBDIR=lib",
+            "-DSDL_SHARED=ON",
+            "-DSDL_STATIC=OFF",
+            "-DSDL_TEST_LIBRARY=OFF",
+            "-DSDL_TESTS=OFF",
+            "-DSDL_EXAMPLES=OFF",
+        ])
+        run(["cmake", "--build", bld_root, "-j", jobs])
+        run(["cmake", "--install", bld_root])
+        if not _has_sdl3_config(cmake_dir):
+            raise ValueError(f"SDL3 {tag} installation did not produce {cmake_dir}/SDL3Config.cmake.")
+        marker.write_text(info["sha256"] + "\n", encoding="ascii")
+    return cmake_dir.resolve()
+
+
+def ensure_sdl3(
+    work_root: Path,
+    jobs: int,
+    explicit_dir: Path | None = None,
+    allow_fallback: bool = True,
+) -> tuple[Path | None, bool]:
+    found = detect_system_sdl3(explicit_dir)
+    if found is not None:
+        return found, False
+    if not allow_fallback:
+        raise ValueError(
+            "System libsdl3-dev (SDL3Config.cmake) was not found and --no-sdl3-fallback was set."
+        )
+    return build_sdl3_from_source(work_root, jobs), True
+
+
 def build(args):
     import fcntl
 
@@ -124,10 +297,20 @@ def build(args):
     if psx_bin is not None:
         psx_bin = psx_bin.resolve(strict=True)
     check_patch_tools(options, xdelta, psx_bin)
+    work_root = args.work.resolve()
+    work_root.mkdir(parents=True, exist_ok=True)
+    sdl3_dir, built_sdl3 = ensure_sdl3(
+        work_root,
+        args.jobs,
+        getattr(args, "sdl3_dir", None),
+        not getattr(args, "no_sdl3_fallback", False),
+    )
+    if built_sdl3:
+        print(f"Using cached SDL3 from source: {sdl3_dir}", flush=True)
     py_script = getattr(args, "python_decrypt_script", None)
     digest = prep.sha256_file(dump)
     identity = compute_install_id(digest, options, py_script)
-    install = args.work.resolve() / f"{profile}-{identity}"
+    install = work_root / f"{profile}-{identity}"
     install.mkdir(parents=True, exist_ok=True)
     with (install / ".build.lock").open("a") as lock:
         try:
@@ -139,7 +322,8 @@ def build(args):
         build_args.xdelta = xdelta
         build_args.psx_bin = psx_bin
         build_args.digest = digest
-        build_args.work = args.work.resolve()
+        build_args.work = work_root
+        build_args.sdl3_dir = sdl3_dir
         return build_install(build_args, dump, profile, install)
 
 
@@ -242,8 +426,19 @@ def build_install(args, dump: Path, profile: str, install: Path) -> Path:
             stage.rename(generated)
 
     progress(66, "Building the Linux game")
+    sdl_flags: list[str] = []
+    sdl3_dir = getattr(args, "sdl3_dir", None)
+    if sdl3_dir is not None:
+        sdl3_path = Path(sdl3_dir).resolve()
+        sdl_flags.append(f"-DSDL3_DIR={sdl3_path}")
+        if sdl3_path.name == "SDL3" and sdl3_path.parent.name == "cmake":
+            lib_dir = sdl3_path.parents[1]
+            prefix_dir = sdl3_path.parents[2]
+            sdl_flags.append(f"-DCMAKE_PREFIX_PATH={prefix_dir}")
+            if not str(lib_dir).startswith("/usr/"):
+                sdl_flags.append(f"-DCMAKE_BUILD_RPATH={lib_dir}")
     run(["cmake", "-S", SOURCE, "-B", build_dir, *common, f"-DPSPRECOMP_PROFILE={profile}",
-         f"-D{profile.upper()}_GENERATED_DIR={generated}", "-DPSPRECOMP_GENERATED_OPT_LEVEL=0",
+         f"-D{profile.upper()}_GENERATED_DIR={generated}", *sdl_flags, "-DPSPRECOMP_GENERATED_OPT_LEVEL=0",
          "-DPSPRECOMP_AOT_PRODUCTION_FASTPATHS=ON", "-DP2_REQUIRE_DESKTOP_MEDIA=ON"])
     run(["cmake", "--build", build_dir, "--target", "Yakumo", "-j", args.jobs])
     exe = bin_dir / profile
@@ -282,6 +477,12 @@ def main() -> int:
     parser.add_argument("--pspdecrypt", type=Path, help="Native PSPDecrypt executable, if outside PATH")
     parser.add_argument("--python-decrypt-script", type=Path, help="Trusted local Python EBOOT decryptor (.py)")
     parser.add_argument("--python-decrypt-interpreter", type=Path, help="Python interpreter for --python-decrypt-script")
+    parser.add_argument("--sdl3-dir", type=Path, help="Optional folder containing SDL3Config.cmake")
+    parser.add_argument(
+        "--no-sdl3-fallback",
+        action="store_true",
+        help="Fail instead of downloading and building pinned SDL3 3.4.16 when system libsdl3-dev is absent",
+    )
     parser.add_argument("--jobs", type=int, default=max(1, min(4, os.cpu_count() or 2)))
     args = parser.parse_args()
     if args.list_patches:
