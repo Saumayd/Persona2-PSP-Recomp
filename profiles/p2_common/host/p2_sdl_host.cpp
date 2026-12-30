@@ -57,7 +57,7 @@ constexpr std::array<ResolutionPreset, 6> kResolutions{{
     {2560, 1440, "2560x1440 (1440p QHD)"},
 }};
 
-constexpr int kTab0ItemCount = 13;
+constexpr int kTab0ItemCount = 14;
 constexpr int kTab1ItemCount = 14;
 constexpr int kControlsVisibleRows = 10;
 constexpr int kTab2ItemCount = kGameActionCount + 2; // 16 actions + Reset Controls + Save & Back
@@ -73,6 +73,7 @@ constexpr std::array<const char *, kTab0ItemCount> kTab0Labels{{
     "Window Mode",
     "Scaling",
     "Upscaler / FSR",
+    "Anti-Aliasing",
     "Frame Gen",
     "Display FPS",
     "Reset Defaults",
@@ -182,7 +183,19 @@ constexpr float kPanelH = 266.0f;
     case 2: return "FSR 1.0 (Balanced)";
     case 3: return "FSR 1.0 (Ultra Crisp)";
     case 4:
-    default: return "FSR 3.0 (Temporal)";
+    default: return "FSR 1.0 + Quality AA";
+    }
+}
+
+[[nodiscard]] const char *aa_mode_label(int mode) noexcept {
+    switch (mode) {
+    case 1: return "FXAA Quality";
+    case 2: return "DLAA (Sharp)";
+    case 3: return "MLAA (Morph)";
+    case 4: return "SMAA 1x (Color Edge)";
+    case 5: return "NFAA (Normal Filter)";
+    case 0:
+    default: return "Off";
     }
 }
 
@@ -383,7 +396,7 @@ MobileMenu mobile_menu(float w, float h) {
 struct MobileOption { const char *label; int index; };
 constexpr MobileOption mobile_video[] = {
     {"Renderer", 0}, {"Internal resolution", 1}, {"HD textures", 2},
-    {"Frame generation", 9}, {"Display frame rate", 10}, {"Aspect ratio", 7},
+    {"Frame generation", 10}, {"Display frame rate", 11}, {"Aspect ratio", 7},
 };
 constexpr MobileOption mobile_audio[] = {
     {"Volume", 6}, {"Mute audio", 7},
@@ -525,6 +538,7 @@ void SdlHost::load_config() {
         else if (key == "mobile_keep_awake") mobile_keep_awake_ = val != 0;
 #endif
         else if (key == "texture_filter") settings_.texture_filter = std::clamp(val, 0, 4);
+        else if (key == "aa_mode") settings_.aa_mode = std::clamp(val, 0, 5);
         else if (key == "frame_gen") settings_.frame_gen = std::clamp(val, 0, 2);
         else if (key == "framerate_mode") settings_.framerate_mode = std::clamp(val, 0, 3);
         else if (key == "sim_speed_mode") settings_.sim_speed_mode = std::clamp(val, 0, 1);
@@ -587,6 +601,7 @@ void SdlHost::save_config(bool force_user_save) const {
             << "mobile_keep_awake=" << mobile_keep_awake_ << "\n"
 #endif
             << "texture_filter=" << settings_.texture_filter << "\n"
+            << "aa_mode=" << settings_.aa_mode << "\n"
             << "frame_gen=" << settings_.frame_gen << "\n"
             << "framerate_mode=" << settings_.framerate_mode << "\n"
             << "sim_speed_mode=" << settings_.sim_speed_mode << "\n"
@@ -661,11 +676,13 @@ void SdlHost::apply_framerate_setting() {
     have_prev_frame_ = false;
     display_schedule_.reset();
     if (have_latched_scene_) display_schedule_.latch(fps_window_start_);
+#if defined(P2_HAS_SDL3)
     if (renderer_ != nullptr) {
         const bool want_sw_vsync = settings_.fullscreen && settings_.vsync &&
                                    (settings_.framerate_mode != 3) && (settings_.sim_speed_mode == 0);
         SDL_SetRenderVSync(renderer_, want_sw_vsync ? 1 : 0);
     }
+#endif
     kernel().set_real_time_pacing(lock_30hz_ && (settings_.sim_speed_mode == 0) && !headless_);
     update_title();
 }
@@ -756,6 +773,7 @@ void SdlHost::ensure_active_gpu_backend() {
     hw_cfg.shader_preset = settings_.shader_preset;
     hw_cfg.scaling_mode = settings_.scaling_mode;
     hw_cfg.texture_filter = settings_.texture_filter;
+    hw_cfg.aa_mode = settings_.aa_mode;
     hw_cfg.prompt_style = resolved_gpu_prompt_style();
     hw_cfg.hd_textures = settings_.hd_textures;
     hw_cfg.mods_dir = mods_dir_;
@@ -1233,6 +1251,10 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
         settings_.xbrz_scale = (xv == 2 || xv == 3 || xv == 4 || xv == 5 || xv == 6) ? xv : 0;
         skip_auto_save_ = true;
     }
+    if (const char *aa_env = std::getenv("P2_AA"); aa_env != nullptr && aa_env[0] != '\0') {
+        settings_.aa_mode = std::clamp(std::atoi(aa_env), 0, 5);
+        skip_auto_save_ = true;
+    }
     if (const char *shader_env = std::getenv("P2_SHADER"); shader_env != nullptr && shader_env[0] != '\0') {
         settings_.shader_preset = std::clamp(std::atoi(shader_env), 0, 8);
         skip_auto_save_ = true;
@@ -1250,6 +1272,7 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
     if (std::getenv("P2_SAFE_VIDEO")) {
         settings_.shader_preset = 0;
         settings_.texture_filter = 0;
+        settings_.aa_mode = 0;
         settings_.frame_gen = 0;
         settings_.hd_textures = false;
         settings_.xbrz_scale = 0;
@@ -1384,13 +1407,14 @@ void SdlHost::adjust_menu_item(int index, int delta) {
         case 6: settings_.fullscreen = !settings_.fullscreen; break;
         case 7: settings_.scaling_mode = wrap_index(settings_.scaling_mode, delta, 4); break;
         case 8: settings_.texture_filter = wrap_index(settings_.texture_filter, delta, 5); break;
-        case 9: settings_.frame_gen = wrap_index(settings_.frame_gen, delta, 3); break;
-        case 10: settings_.framerate_mode = wrap_index(settings_.framerate_mode, delta, 4); break;
-        case 11:
+        case 9: settings_.aa_mode = wrap_index(settings_.aa_mode, delta, 6); break;
+        case 10: settings_.frame_gen = wrap_index(settings_.frame_gen, delta, 3); break;
+        case 11: settings_.framerate_mode = wrap_index(settings_.framerate_mode, delta, 4); break;
+        case 12:
             settings_ = DisplaySettings{};
             resize_win = true;
             break;
-        case 12:
+        case 13:
             settings_open_ = false;
             eat_game_input_ = true;
             last_ui_activity_ = std::chrono::steady_clock::now();
@@ -1768,13 +1792,7 @@ void SdlHost::pump_events(bool force) {
             if (row == 0 && active_backend_ >= 2) {
                 settings_.shader_preset = wrap_index(settings_.shader_preset, delta, 9);
             } else if (row == 1) {
-                if (active_backend_ >= 2) {
-                    settings_.texture_filter = wrap_index(settings_.texture_filter, delta, 5);
-                } else {
-                    const int current = settings_.texture_filter >= 2 ?
-                        (settings_.texture_filter == 3 ? 3 : 2) : settings_.texture_filter;
-                    settings_.texture_filter = wrap_index(current, delta, 4);
-                }
+                settings_.texture_filter = wrap_index(settings_.texture_filter, delta, 5);
             } else {
                 return;
             }
@@ -2463,9 +2481,8 @@ void SdlHost::render_overlay(int backend_kind) {
             draw_text(m.x+16,m.y+183,"Shoulders: tabs   D-pad: rows   B: resume",225,236,255,255);
         } else if (menu_tab_ == 4) {
             const bool vulkan = active_backend_ >= 2;
-            const int filter = !vulkan && settings_.texture_filter == 4 ? 2 : settings_.texture_filter;
             option(0,"Color filter",vulkan ? shader_label(settings_.shader_preset) : "Vulkan only");
-            option(1,"Texture filter",upscaler_label(filter));
+            option(1,"Texture filter",upscaler_label(settings_.texture_filter));
             draw_text(m.x+16,m.y+118,"Tap left or right to change a filter.",225,236,255,255);
         } else if (menu_tab_ == 5) {
             const auto &cw = cheats_.cwcheats();
@@ -2671,10 +2688,11 @@ void SdlHost::render_overlay(int backend_kind) {
                 case 6: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.fullscreen ? "Fullscreen" : "Windowed"); break;
                 case 7: std::snprintf(val_buf, sizeof(val_buf), "< %s >", scaling_label(settings_.scaling_mode)); break;
                 case 8: std::snprintf(val_buf, sizeof(val_buf), "< %s >", upscaler_label(settings_.texture_filter)); break;
-                case 9: std::snprintf(val_buf, sizeof(val_buf), "< %s >", frame_gen_label(settings_.frame_gen)); break;
-                case 10: std::snprintf(val_buf, sizeof(val_buf), "< %s >", framerate_label(settings_.framerate_mode)); break;
-                case 11: std::snprintf(val_buf, sizeof(val_buf), "[Restore Defaults]"); break;
-                case 12: std::snprintf(val_buf, sizeof(val_buf), "[Save & Back]"); break;
+                case 9: std::snprintf(val_buf, sizeof(val_buf), "< %s >", aa_mode_label(settings_.aa_mode)); break;
+                case 10: std::snprintf(val_buf, sizeof(val_buf), "< %s >", frame_gen_label(settings_.frame_gen)); break;
+                case 11: std::snprintf(val_buf, sizeof(val_buf), "< %s >", framerate_label(settings_.framerate_mode)); break;
+                case 12: std::snprintf(val_buf, sizeof(val_buf), "[Restore Defaults]"); break;
+                case 13: std::snprintf(val_buf, sizeof(val_buf), "[Save & Back]"); break;
                 default: break;
                 }
             } else {
@@ -2867,10 +2885,10 @@ bool SdlHost::render_and_present_pixels(const std::uint32_t *src_rgba) {
     }
 
     SDL_Texture *present_tex = texture_;
-    const int dst_px_w = std::clamp(static_cast<int>(std::lround(dst.w)), 1, static_cast<int>(kPspWidth * 2u));
-    const int dst_px_h = std::clamp(static_cast<int>(std::lround(dst.h)), 1, static_cast<int>(kPspHeight * 2u));
+    const int dst_px_w = std::clamp(static_cast<int>(std::lround(dst.w)), 1, static_cast<int>(kPspWidth * 4u));
+    const int dst_px_h = std::clamp(static_cast<int>(std::lround(dst.h)), 1, static_cast<int>(kPspHeight * 4u));
     const bool use_fsr = (settings_.texture_filter >= 2) &&
-        (dst_px_w > static_cast<int>(kPspWidth) || dst_px_h > static_cast<int>(kPspHeight));
+        (dst_px_w != static_cast<int>(kPspWidth) || dst_px_h != static_cast<int>(kPspHeight));
     if (use_fsr) {
         if (fsr_texture_ == nullptr || fsr_tex_w_ != dst_px_w || fsr_tex_h_ != dst_px_h) {
             if (fsr_texture_ != nullptr) SDL_DestroyTexture(fsr_texture_);
@@ -2881,9 +2899,11 @@ bool SdlHost::render_and_present_pixels(const std::uint32_t *src_rgba) {
             if (fsr_texture_ != nullptr) SDL_SetTextureScaleMode(fsr_texture_, SDL_SCALEMODE_LINEAR);
         }
         if (fsr_texture_ != nullptr) {
-            const float sharp = settings_.texture_filter == 3 ? 0.90f : 0.55f;
+            const float sharp = settings_.texture_filter == 3 ? 0.85f
+                : (settings_.texture_filter == 4 ? 0.60f : 0.45f);
+            const int aa_mode = (settings_.shader_preset == 1 && settings_.aa_mode == 0) ? 1 : settings_.aa_mode;
             fsr_.upscale(src_rgba, static_cast<int>(kPspWidth), static_cast<int>(kPspHeight),
-                fsr_rgba_, dst_px_w, dst_px_h, sharp);
+                fsr_rgba_, dst_px_w, dst_px_h, sharp, aa_mode);
             SDL_UpdateTexture(fsr_texture_, nullptr, fsr_rgba_.data(), dst_px_w * static_cast<int>(sizeof(std::uint32_t)));
             present_tex = fsr_texture_;
         }
