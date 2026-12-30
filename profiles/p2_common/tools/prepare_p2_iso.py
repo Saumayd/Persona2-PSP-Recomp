@@ -35,7 +35,7 @@ EXPECTED_DISC_IDS = {
 INSTALL_DATA_MARKERS = ("install", "instdata", "install.dat")
 
 SAVE_SOURCES = {
-    "p2is": (("ULUS10584",), "P2PTUMI.SAV"),
+    "p2is": (("ULUS10584", "ULES01557"), "P2PTUMI.SAV"),
     "p2ep": (("NPJH50581", "ULJM06081"), "P2PBATU.SAV"),
 }
 

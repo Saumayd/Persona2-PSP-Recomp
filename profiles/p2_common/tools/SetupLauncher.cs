@@ -180,44 +180,19 @@ internal sealed class SetupLauncher : Form
         toolsRow.Controls.Add(decryptor);
         form.Controls.Add(toolsRow);
         form.Controls.Add(new Label { Text = "Optional patches", AutoSize = true, Font = new Font(Font, FontStyle.Bold) });
-        patchHint.AutoSize = true;
-        patchHint.Dock = DockStyle.Top;
-        patchHint.ForeColor = Secondary;
-        patchHint.Font = patchDetailFont;
-        patchHint.Margin = new Padding(0, 0, 0, 4);
-        form.Controls.Add(patchHint);
-        choices.Dock = DockStyle.Top;
-        choices.Height = 220;
-        choices.BackColor = PanelColor;
-        choices.Padding = new Padding(6);
-        choices.AutoScroll = true;
-        choices.FlowDirection = FlowDirection.TopDown;
-        choices.WrapContents = false;
-        choices.ClientSizeChanged += delegate { LayoutPatchCards(); };
-        AddPatch(choices, "french", "French translation (beta)", "ULES01557",
-            "Translates the game into French (Grimoire du C\u0153ur). Build separately from Climax Theatre.");
-        AddPatch(choices, "uncensored", "Uncensored (JP PS1 BIN)", "ULUS10584",
-            "Restores censored dialogue, labels, symbols and one portrait from your Japanese PS1 disc (SLPS-02100).");
-        AddPatch(choices, "undub", "Japanese voices (undub)", "ULUS10584",
-            "Replaces English voice acting with the original Japanese audio.");
-        AddPatch(choices, "theatre", "Climax Theatre", "ULUS10584|ULES01557",
-            "Enables the Climax Theatre DLC quests (supply NPJH50329 quest files for Imported Films). Build separately from French.");
-        AddPatch(choices, "is-hd", "HD interface", "ULUS10584|ULES01557",
-            "Installs Karasu's GameBanana HD UI texture pack. Adds the French add-on when French translation is checked.");
-        AddPatch(choices, "portraits", "Upscaled portraits", "ULUS10584",
-            "Installs HD UI Portrait Edits over the HD interface pack (enables HD interface automatically).");
-        AddPatch(choices, "is-prompts", "Xbox button prompts", "ULUS10584",
-            "Replaces PSP button icons with Xbox glyphs (select PSP Original prompt style in F1 to display them).");
-        AddPatch(choices, "english", "English translation", "NPJH50581",
-            "Applies the fan English translation patch to a clean Japanese Eternal Punishment ISO.");
-        AddPatch(choices, "ep-hd", "PPSSPP HD textures", "p2ep",
-            "Installs the community UI Upscale v0.50 texture pack for Eternal Punishment.");
-        AddPatch(choices, "ep-prompts", "Xbox button prompts", "p2ep",
-            "Replaces PSP button icons with Xbox glyphs (select PSP Original prompt style in F1 to display them).");
-        AddPatch(choices, "ep-opening", "Restored opening", "p2ep",
-            "Installs the HD opening movie patch for Eternal Punishment.");
-        AddPatch(choices, "autosave", "Auto-Save & Quick-Resume", "p2is|p2ep",
-            "Enables periodic auto-saves, quick-save (F5) and quick-load (F9).");
+        var choices = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 104, BackColor = PanelColor, Padding = new Padding(8), AutoScroll = true };
+        AddPatch(choices, "french", "French translation", "ULES01557");
+        AddPatch(choices, "uncensored", "Uncensored (JP PS1 BIN)", "ULUS10584");
+        AddPatch(choices, "undub", "Japanese voices (undub)", "ULUS10584");
+        AddPatch(choices, "theatre", "Climax Theatre", "ULUS10584|ULES01557");
+        AddPatch(choices, "is-hd", "HD interface", "ULUS10584");
+        AddPatch(choices, "portraits", "Upscaled portraits", "ULUS10584");
+        AddPatch(choices, "is-prompts", "Xbox button prompts", "ULUS10584");
+        AddPatch(choices, "english", "English translation", "NPJH50581");
+        AddPatch(choices, "ep-hd", "PPSSPP HD textures", "p2ep");
+        AddPatch(choices, "ep-prompts", "Xbox button prompts", "p2ep");
+        AddPatch(choices, "ep-opening", "Restored opening", "p2ep");
+        AddPatch(choices, "autosave", "Auto-Save & Quick-Resume", "p2is|p2ep");
         form.Controls.Add(choices);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 51, Padding = new Padding(0, 5, 0, 1) };
         ConfigureButton(build, "Build game", 108, true);

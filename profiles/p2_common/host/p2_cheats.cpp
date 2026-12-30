@@ -26,6 +26,10 @@ constexpr std::uint32_t kIsConsumableStart = 0x08E3ACA8u;
 constexpr std::uint32_t kIsConsumableEnd = 0x08E3ACF3u;
 constexpr std::uint32_t kIsEncounterGaugeAddr = 0x08E36BF4u;
 constexpr std::uint32_t kIsBattleExpPoolAddr = 0x08E69810u;
+// The European executable (ULES-01557) loads its data segment 0x240 bytes higher, and the addresses above move
+// with it. The segment start identifies the layout, also when the profile reports the USA disc ID.
+constexpr std::uint32_t kIsUsDataSegmentStart = 0x08BD5BC0u;
+constexpr std::uint32_t kIsEuDataSegmentStart = 0x08BD5E00u;
 
 // Verified in profiles/p2ep/generated (ULJM-06081 / NPJH-50581 AOT corpus):
 // Menu party array at 0x08EE9368 (stride 84, 7 slots) and Battle party array at 0x08F1BA78 (stride 84, 5 slots).
@@ -734,9 +738,20 @@ void CheatEngine::apply(psprecomp::GuestMemory &memory) {
 }
 
 void CheatEngine::apply_p2is_builtins(psprecomp::GuestMemory &memory) {
+    const std::uint32_t shift =
+        data_segment_start_ == kIsEuDataSegmentStart ? kIsEuDataSegmentStart - kIsUsDataSegmentStart : 0u;
+    const std::uint32_t party_base = kIsPartyBase + shift;
+    const std::uint32_t money_addr = kIsMoneyAddr + shift;
+    const std::uint32_t item_start = kIsItemStart + shift;
+    const std::uint32_t item_end = kIsItemEnd + shift;
+    const std::uint32_t consumable_start = kIsConsumableStart + shift;
+    const std::uint32_t consumable_end = kIsConsumableEnd + shift;
+    const std::uint32_t encounter_gauge = kIsEncounterGaugeAddr + shift;
+    const std::uint32_t exp_pool = kIsBattleExpPoolAddr + shift;
+
     if (builtins_.inf_hp || builtins_.inf_sp) {
         for (std::uint32_t slot = 0u; slot < kIsPartySlots; ++slot) {
-            const std::uint32_t base = kIsPartyBase + slot * kIsPartyStride;
+            const std::uint32_t base = party_base + slot * kIsPartyStride;
             if (!can_access_ram(memory, base, 28u)) break;
             const std::uint32_t flags = read_ram32(memory, base);
             if ((flags & 17u) == 0u) continue;
@@ -756,17 +771,17 @@ void CheatEngine::apply_p2is_builtins(psprecomp::GuestMemory &memory) {
     }
 
     if (builtins_.no_encounters) {
-        write_ram32(memory, kIsEncounterGaugeAddr, 0u, data_segment_start_);
+        write_ram32(memory, encounter_gauge, 0u, data_segment_start_);
     }
 
     if (builtins_.quick_exp) {
-        if (can_write_data_ram(memory, kIsBattleExpPoolAddr, 4u, data_segment_start_)) {
-            const std::uint32_t cur_exp = read_ram32(memory, kIsBattleExpPoolAddr);
+        if (can_write_data_ram(memory, exp_pool, 4u, data_segment_start_)) {
+            const std::uint32_t cur_exp = read_ram32(memory, exp_pool);
             if (cur_exp == 0u) {
                 last_boosted_exp_ = 0u;
             } else if (cur_exp != last_boosted_exp_ && cur_exp < kMaxExpBatch) {
                 const std::uint32_t boosted = std::min<std::uint32_t>(cur_exp * kExpMultiplier, kMaxExpBatch);
-                write_ram32(memory, kIsBattleExpPoolAddr, boosted, data_segment_start_);
+                write_ram32(memory, exp_pool, boosted, data_segment_start_);
                 last_boosted_exp_ = boosted;
             }
         }
@@ -775,19 +790,19 @@ void CheatEngine::apply_p2is_builtins(psprecomp::GuestMemory &memory) {
     }
 
     if (builtins_.max_money) {
-        write_ram32(memory, kIsMoneyAddr, kMaxMoneyValue, data_segment_start_);
+        write_ram32(memory, money_addr, kMaxMoneyValue, data_segment_start_);
     }
 
-    if (builtins_.inf_held_items && can_write_data_ram(memory, kIsItemStart, kIsItemEnd - kIsItemStart, data_segment_start_)) {
-        for (std::uint32_t a = kIsItemStart; a < kIsItemEnd; ++a) {
+    if (builtins_.inf_held_items && can_write_data_ram(memory, item_start, item_end - item_start, data_segment_start_)) {
+        for (std::uint32_t a = item_start; a < item_end; ++a) {
             const std::uint8_t qty = memory.load8(a);
             if (qty > 0u && qty < 99u) memory.store8(a, 99u);
         }
     }
 
     if (builtins_.max_consumables &&
-        can_write_data_ram(memory, kIsConsumableStart, kIsConsumableEnd - kIsConsumableStart, data_segment_start_)) {
-        for (std::uint32_t a = kIsConsumableStart; a < kIsConsumableEnd; ++a) {
+        can_write_data_ram(memory, consumable_start, consumable_end - consumable_start, data_segment_start_)) {
+        for (std::uint32_t a = consumable_start; a < consumable_end; ++a) {
             if (memory.load8(a) < 99u) memory.store8(a, 99u);
         }
     }
