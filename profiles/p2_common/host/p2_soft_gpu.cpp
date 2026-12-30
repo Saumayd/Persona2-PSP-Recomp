@@ -202,7 +202,7 @@ inline void blend_abgr_general(const gpu::BlendState &blend, std::uint32_t sr, s
     const std::uint32_t da = (dst_abgr >> 24u) & 0xFFu;
     out_a = static_cast<std::uint8_t>(da);
 
-    if (blend.equation == 0u && blend.source_factor == 2u && (blend.destination_factor == 6u || blend.destination_factor == 8u)) {
+    if (blend.equation == 0u && blend.source_factor == 2u && blend.destination_factor == 8u) {
         out_r = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, dr + div255(sr * sa)));
         out_g = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, dg + div255(sg * sa)));
         out_b = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, db + div255(sb * sa)));
@@ -223,8 +223,8 @@ inline void blend_abgr_general(const gpu::BlendState &blend, std::uint32_t sr, s
         case 3u: fr = fg = fb = 255u - sa; break;
         case 4u: fr = fg = fb = da; break;
         case 5u: fr = fg = fb = 255u - da; break;
-        case 6u:
-        case 7u:
+        case 6u: fr = fg = fb = sa * 2u; break;
+        case 7u: fr = fg = fb = 255u - std::min(sa * 2u, 255u); break;
         case 8u:
         case 9u:
             fr = fg = fb = (mode & 1u) ? 0u : 255u;

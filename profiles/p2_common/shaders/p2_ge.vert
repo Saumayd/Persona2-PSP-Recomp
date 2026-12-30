@@ -8,6 +8,7 @@ layout(set = 1, binding = 0) uniform GeVertConstants {
     uvec4 flags0;
     uvec4 flags1;
     vec4 tex_xform;
+    uvec4 flags2;
 };
 
 layout(location = 0) out vec2 out_uv;

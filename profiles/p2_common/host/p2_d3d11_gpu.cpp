@@ -1,4 +1,6 @@
 #include "p2_d3d11_gpu.hpp"
+#include "p2_ge_blend.hpp"
+#include "p2_line_quads.hpp"
 #include "p2_prompt_glyphs.hpp"
 #include "p2_soft_gpu.hpp"
 #include "p2_texture_decode.hpp"
@@ -146,6 +148,7 @@ cbuffer GeConstants : register(b0) {
     uint4 flags0; // x: has_tex, y: tex_func, z: alpha_from_tex, w: clear_mode
     uint4 flags1; // x: alpha_test_enabled, y: alpha_func, z: alpha_ref, w: alpha_mask
     float4 tex_xform; // xy: uv scale, zw: uv offset
+    uint4 flags2; // x: SourceScale, y: double the alpha output
 };
 
 struct VSIn {
@@ -223,6 +226,15 @@ float4 PSMain(PSIn input) : SV_Target {
             if (!alpha_passes(flags1.y, a_u8, flags1.z, flags1.w)) discard;
         }
     }
+
+    // Source factors the blend unit lacks; the alpha feeds the destination factor.
+    float src_alpha = clamp(out_col.a, 0.0f, 1.0f);
+    float double_alpha = min(src_alpha * 2.0f, 1.0f);
+    if (flags2.x == 1u) out_col.rgb *= src_alpha * 2.0f;
+    else if (flags2.x == 2u) out_col.rgb *= 1.0f - double_alpha;
+    else if (flags2.x == 3u) out_col.rgb *= src_alpha;
+    else if (flags2.x == 4u) out_col.rgb *= 1.0f - src_alpha;
+    if (flags2.y != 0u) out_col.a = double_alpha;
 
     return saturate(out_col);
 }
@@ -524,6 +536,7 @@ struct GeConstants {
     std::uint32_t flags0[4]{};
     std::uint32_t flags1[4]{};
     float tex_xform[4]{1.0f, 1.0f, 0.0f, 0.0f};
+    std::uint32_t flags2[4]{};
 };
 
 struct PostConstants {
@@ -745,8 +758,9 @@ struct D3D11GpuBackend::Impl {
         desc.RenderTarget[0].BlendEnable = enabled ? TRUE : FALSE;
         desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
         if (enabled) {
-            desc.RenderTarget[0].SrcBlend = map_blend_factor(bs.source_factor, true);
-            desc.RenderTarget[0].DestBlend = map_blend_factor(bs.destination_factor, false);
+            const HostBlend host = host_blend(bs);
+            desc.RenderTarget[0].SrcBlend = map_blend_factor(host.source_factor, true);
+            desc.RenderTarget[0].DestBlend = map_blend_factor(host.destination_factor, false);
             desc.RenderTarget[0].BlendOp = map_blend_op(bs.equation);
             desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
             desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
@@ -1414,6 +1428,11 @@ void D3D11GpuBackend::apply_draw(const psprecomp::GuestMemory &memory, const Dra
         return call.vertices[std::min(vi, call.vertices.size() - 1u)];
     };
 
+    const auto emit = [&](const auto &v) { impl_->ge_verts.push_back(v); };
+    const bool thick_lines = scale > 1;
+    const bool is_line_or_point = call.primitive == PrimitiveType::Lines ||
+        call.primitive == PrimitiveType::LineStrip || call.primitive == PrimitiveType::Points;
+
     D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
     switch (call.primitive) {
     case PrimitiveType::Triangles:
@@ -1461,6 +1480,11 @@ void D3D11GpuBackend::apply_draw(const psprecomp::GuestMemory &memory, const Dra
         }
         break;
     case PrimitiveType::Lines:
+        if (thick_lines) {
+            for (std::size_t i = 0; i + 1u < count; i += 2u)
+                emit_line_quad(xform_vert(get_src_vtx(i)), xform_vert(get_src_vtx(i + 1u)), call.through, emit);
+            break;
+        }
         topo = D3D11_PRIMITIVE_TOPOLOGY_LINELIST;
         for (std::size_t i = 0; i + 1u < count; i += 2u) {
             impl_->ge_verts.push_back(xform_vert(get_src_vtx(i)));
@@ -1468,12 +1492,21 @@ void D3D11GpuBackend::apply_draw(const psprecomp::GuestMemory &memory, const Dra
         }
         break;
     case PrimitiveType::LineStrip:
+        if (thick_lines) {
+            for (std::size_t i = 0; i + 1u < count; ++i)
+                emit_line_quad(xform_vert(get_src_vtx(i)), xform_vert(get_src_vtx(i + 1u)), call.through, emit);
+            break;
+        }
         topo = D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP;
         for (std::size_t i = 0; i < count; ++i) {
             impl_->ge_verts.push_back(xform_vert(get_src_vtx(i)));
         }
         break;
     case PrimitiveType::Points:
+        if (thick_lines) {
+            for (std::size_t i = 0; i < count; ++i) emit_point_quad(xform_vert(get_src_vtx(i)), emit);
+            break;
+        }
         topo = D3D11_PRIMITIVE_TOPOLOGY_POINTLIST;
         for (std::size_t i = 0; i < count; ++i) {
             impl_->ge_verts.push_back(xform_vert(get_src_vtx(i)));
@@ -1498,6 +1531,9 @@ void D3D11GpuBackend::apply_draw(const psprecomp::GuestMemory &memory, const Dra
     cb.flags1[1] = call.alpha_test.function;
     cb.flags1[2] = call.alpha_test.reference;
     cb.flags1[3] = call.alpha_test.mask;
+    const HostBlend blend = host_blend(call.blend);
+    cb.flags2[0] = static_cast<std::uint32_t>(blend.source_scale);
+    cb.flags2[1] = blend.double_alpha ? 1u : 0u;
     if (has_tex) {
         if (call.through) {
             cb.tex_xform[0] = 1.0f / static_cast<float>(std::max(1, tex->orig_w));
@@ -1530,7 +1566,7 @@ void D3D11GpuBackend::apply_draw(const psprecomp::GuestMemory &memory, const Dra
     impl_->ctx->RSSetScissorRects(1, &scissor);
 
     const bool can_cull = !call.clear_mode && !call.through && call.culling_enabled &&
-                          call.primitive != PrimitiveType::Sprites;
+                          call.primitive != PrimitiveType::Sprites && !is_line_or_point;
     impl_->ctx->RSSetState(can_cull ? (call.cull_clockwise ? impl_->rast_cw : impl_->rast_ccw) : impl_->rast_none);
 
     impl_->ctx->OMSetDepthStencilState(impl_->get_depth_state(call.depth, call.clear_mode, call.clear_flags), 0);

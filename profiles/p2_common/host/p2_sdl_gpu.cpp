@@ -1,4 +1,6 @@
 #include "p2_sdl_gpu.hpp"
+#include "p2_ge_blend.hpp"
+#include "p2_line_quads.hpp"
 #include "p2_prompt_glyphs.hpp"
 #include "p2_soft_gpu.hpp"
 #include "p2_texture_decode.hpp"
@@ -113,6 +115,7 @@ struct SdlGeConstants {
     std::uint32_t flags0[4]{};
     std::uint32_t flags1[4]{};
     float tex_xform[4]{1.0f, 1.0f, 0.0f, 0.0f};
+    std::uint32_t flags2[4]{};
 };
 
 struct SdlPostConstants {
@@ -1101,6 +1104,11 @@ void SdlGpuBackend::apply_draw(const psprecomp::GuestMemory &memory, const DrawC
         return call.vertices[std::min(vi, call.vertices.size() - 1u)];
     };
 
+    const auto emit = [&](const auto &v) { impl_->queued_verts.push_back(v); };
+    const bool thick_lines = settings_.internal_scale > 1;
+    const bool is_line_or_point = call.primitive == PrimitiveType::Lines ||
+        call.primitive == PrimitiveType::LineStrip || call.primitive == PrimitiveType::Points;
+
     SDL_GPUPrimitiveType topo = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
     switch (call.primitive) {
     case PrimitiveType::Triangles:
@@ -1140,6 +1148,11 @@ void SdlGpuBackend::apply_draw(const psprecomp::GuestMemory &memory, const DrawC
         }
         break;
     case PrimitiveType::Lines:
+        if (thick_lines) {
+            for (std::size_t i = 0; i + 1u < count; i += 2u)
+                emit_line_quad(xform_vert(get_src_vtx(i)), xform_vert(get_src_vtx(i + 1u)), call.through, emit);
+            break;
+        }
         topo = SDL_GPU_PRIMITIVETYPE_LINELIST;
         for (std::size_t i = 0; i + 1u < count; i += 2u) {
             impl_->queued_verts.push_back(xform_vert(get_src_vtx(i)));
@@ -1147,10 +1160,19 @@ void SdlGpuBackend::apply_draw(const psprecomp::GuestMemory &memory, const DrawC
         }
         break;
     case PrimitiveType::LineStrip:
+        if (thick_lines) {
+            for (std::size_t i = 0; i + 1u < count; ++i)
+                emit_line_quad(xform_vert(get_src_vtx(i)), xform_vert(get_src_vtx(i + 1u)), call.through, emit);
+            break;
+        }
         topo = SDL_GPU_PRIMITIVETYPE_LINESTRIP;
         for (std::size_t i = 0; i < count; ++i) impl_->queued_verts.push_back(xform_vert(get_src_vtx(i)));
         break;
     case PrimitiveType::Points:
+        if (thick_lines) {
+            for (std::size_t i = 0; i < count; ++i) emit_point_quad(xform_vert(get_src_vtx(i)), emit);
+            break;
+        }
         topo = SDL_GPU_PRIMITIVETYPE_POINTLIST;
         for (std::size_t i = 0; i < count; ++i) impl_->queued_verts.push_back(xform_vert(get_src_vtx(i)));
         break;
@@ -1164,15 +1186,17 @@ void SdlGpuBackend::apply_draw(const psprecomp::GuestMemory &memory, const DrawC
     d.vertex_offset = vtx_start;
     d.vertex_count = vtx_count;
     d.topo = topo;
-    const bool can_cull = !call.clear_mode && !call.through && call.culling_enabled && call.primitive != PrimitiveType::Sprites;
+    const bool can_cull = !call.clear_mode && !call.through && call.culling_enabled &&
+                          call.primitive != PrimitiveType::Sprites && !is_line_or_point;
     d.cull = can_cull ? SDL_GPU_CULLMODE_BACK : SDL_GPU_CULLMODE_NONE;
     d.front_face = call.cull_clockwise ? SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE : SDL_GPU_FRONTFACE_CLOCKWISE;
     d.depth_test = !call.clear_mode && call.depth.test_enabled;
     d.depth_write = call.clear_mode ? ((call.clear_flags & 4u) != 0u) : call.depth.write_enabled;
     d.depth_func = map_vk_depth_func(call.clear_mode ? 1u : call.depth.function);
     d.blend_enabled = !call.clear_mode && call.blend.enabled;
-    d.src_factor = call.blend.source_factor;
-    d.dst_factor = call.blend.destination_factor;
+    const HostBlend blend = host_blend(call.blend);
+    d.src_factor = blend.source_factor;
+    d.dst_factor = blend.destination_factor;
     d.blend_eq = call.blend.equation;
     if (d.blend_enabled) {
         const std::uint32_t fx = (call.blend.source_factor == 10u) ? call.blend.fixed_source : call.blend.fixed_destination;
@@ -1200,6 +1224,8 @@ void SdlGpuBackend::apply_draw(const psprecomp::GuestMemory &memory, const DrawC
     d.ubo.flags1[1] = call.alpha_test.function;
     d.ubo.flags1[2] = call.alpha_test.reference;
     d.ubo.flags1[3] = call.alpha_test.mask;
+    d.ubo.flags2[0] = static_cast<std::uint32_t>(blend.source_scale);
+    d.ubo.flags2[1] = blend.double_alpha ? 1u : 0u;
     if (has_tex) {
         if (call.through) {
             d.ubo.tex_xform[0] = 1.0f / static_cast<float>(std::max(1, tex->orig_w));
