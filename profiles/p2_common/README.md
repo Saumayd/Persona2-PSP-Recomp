@@ -42,7 +42,8 @@ Build the game once, close it, then select the title and choose **Optional Mods*
 
 | ID | Game | Content |
 | --- | --- | --- |
-| [308752](https://gamebanana.com/mods/308752) | Innocent Sin | HD UI |
+| [308752](https://gamebanana.com/mods/308752) | Innocent Sin | HD UI (`ULUS10584` and `ULES01557`) |
+| [is-hd-fr](https://github.com/Grimoire-du-Coeur/P2-IS-FR-PSP/releases/tag/v1.2.1) | Innocent Sin | French HD UI add-on (`ULES01557`), applied over 308752 |
 | [451629](https://gamebanana.com/mods/451629) | Innocent Sin | HD UI Portrait Edits, applied over 308752 |
 | [376821](https://gamebanana.com/mods/376821) | Innocent Sin | Modern button prompts |
 | [489695](https://gamebanana.com/mods/489695) | Eternal Punishment | Modern button prompts |
@@ -60,7 +61,7 @@ python profiles/p2_common/tools/p2_mods.py install ep-ppsspp --archive "EternalP
 python profiles/p2_common/tools/p2_mods.py remove 420385
 ```
 
-For archives with multiple button styles, the installer prints the choices. Run it again with `--variant "exact relative path"` or choose the variant in the manager. Use `--archive` to reuse a previously downloaded GameBanana file. The IS visual packs use the North American release's texture mappings. The EP texture packs target the Japanese PSP release, including the English translation.
+For archives with multiple button styles, the installer prints the choices. Run it again with `--variant "exact relative path"` or choose the variant in the manager. Use `--archive` to reuse a previously downloaded GameBanana file. The IS HD UI pack works on North American and European releases (with `is-hd-fr` overlaid for the French translation); the portrait and prompt packs use the North American release's texture mappings. The EP texture packs target the Japanese PSP release, including the English translation. **HD Textures** in F1 loads installed packs only and leaves unreplaced textures untouched; optional 2x smoothing is under **2D Filter -> HD Detail 2x (Smooth)** (off by default).
 
 ### Innocent Sin Climax Theatre
 

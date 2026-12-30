@@ -37,6 +37,7 @@ public:
     [[nodiscard]] bool enabled() const noexcept { return enabled_; }
     [[nodiscard]] bool has_entries() const noexcept { return !hash_map_.empty(); }
     [[nodiscard]] std::size_t entry_count() const noexcept { return hash_map_.size(); }
+    [[nodiscard]] std::filesystem::path mapped_path(const std::string &key) const;
 
     // Computes a stable PSP texture signature and looks up an HD replacement.
     // The returned image is owned by the manager and stays valid until shutdown.
@@ -55,9 +56,10 @@ private:
         std::uint64_t id{};
     };
 
-    void scan_directory_root(const std::filesystem::path &root);
+    void scan_directory_root(const std::filesystem::path &root, bool allow_existing_entries = false);
     void scan_mod(const std::filesystem::path &root);
-    void parse_textures_ini(const std::filesystem::path &ini_path, const std::filesystem::path &pack_root);
+    void parse_textures_ini(const std::filesystem::path &ini_path, const std::filesystem::path &pack_root,
+        bool allow_existing_entries = false);
     void worker_loop();
     [[nodiscard]] std::size_t find_tall_texture(const GuestMemory &memory, const TextureState &tex);
 

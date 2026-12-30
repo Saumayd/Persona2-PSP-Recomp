@@ -43,10 +43,12 @@ class SetupBuildTests(unittest.TestCase):
         self.assertEqual(setup.edition("ULUS10584", {"portraits", "theatre"}),
                          ("p2is", {"portraits", "is-hd", "theatre"}))
         self.assertEqual(setup.edition("ULES01557", {"theatre", "autosave"}), ("p2is", {"theatre", "autosave"}))
+        self.assertEqual(setup.edition("ULES01557", {"is-hd", "french"}), ("p2is", {"is-hd", "french"}))
         self.assertEqual(setup.edition("NPJH50581", {"english", "ep-hd", "autosave"}),
                          ("p2ep", {"english", "ep-hd", "autosave"}))
         self.assertEqual(setup.edition("ULJM06081", {"autosave"}), ("p2ep", {"autosave"}))
-        for disc, options in [("NPJH50581", {"undub"}), ("ULES01557", {"is-hd"}),
+        for disc, options in [("NPJH50581", {"undub"}), ("ULES01557", {"portraits"}),
+                              ("ULES01557", {"is-prompts"}), ("ULJM05759", {"is-hd"}),
                               ("ULJM06081", {"english"}), ("UNSUPPORTED", set())]:
             with self.subTest(disc=disc, options=options), self.assertRaises(ValueError):
                 setup.edition(disc, options)
@@ -107,6 +109,30 @@ class SetupBuildTests(unittest.TestCase):
             setup.install_visuals(SimpleNamespace(work=self.home), {"is-hd", "portraits", "autosave"}, game)
         install.assert_called_once_with("451629", game, None)
         self.assertIn("enabled=1", (game / "mods/autosave/autosave.ini").read_text(encoding="ascii"))
+
+    def test_french_hd_installs_addon_after_base_pack(self):
+        game = self.home / "game"
+        game.mkdir()
+        addon = self.home / "P2IS-HD-FR-v1.2.1.zip"
+        addon.touch()
+        calls = []
+
+        def fake_install(mod_id, game_dir, variant=None, source=None):
+            calls.append((mod_id, variant, source))
+
+        with patch.object(setup, "verified_download", return_value=addon) as download:
+            with patch.object(setup.p2_mods, "install_mod", side_effect=fake_install):
+                setup.install_visuals(SimpleNamespace(work=self.home), {"is-hd", "french"}, game)
+        download.assert_called_once_with(self.home / "Downloads", "is_hd_fr", "P2IS-HD-FR-v1.2.1.zip")
+        self.assertEqual(calls, [("308752", None, None), ("is-hd-fr", None, addon)])
+
+    def test_french_hd_manifest_is_pinned(self):
+        entry = setup.SOURCES.get("is_hd_fr", {})
+        self.assertEqual(
+            entry.get("url"),
+            "https://github.com/Grimoire-du-Coeur/P2-IS-FR-PSP/releases/download/v1.2.1/P2IS-HD-FR-v1.2.1.zip",
+        )
+        self.assertRegex(entry.get("sha256", ""), r"^[0-9a-f]{64}$")
 
     def test_bootstrap_manifest_pins_zstd_fallback(self):
         zstd_entry = setup.SOURCES.get("zstd", {})

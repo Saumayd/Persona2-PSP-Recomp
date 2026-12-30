@@ -57,7 +57,7 @@ directory and preserves occupied save slots.
 
 | Game | Disc IDs the launcher accepts | Optional patches |
 | --- | --- | --- |
-| Innocent Sin | ULUS-10584, ULES-01557, NPJH-50329, ULJM-05759 | North America: Japanese voices, HD interface, portraits and Xbox prompts. North America and Europe: Climax Theatre. Europe: French translation (beta). |
+| Innocent Sin | ULUS-10584, ULES-01557, NPJH-50329, ULJM-05759 | North America: Japanese voices, portraits and Xbox prompts. North America and Europe: HD interface and Climax Theatre. Europe: French translation (beta) (adds the French HD add-on when combined with HD interface). |
 | Eternal Punishment | NPJH-50581, ULJM-06081 | English translation for NPJH-50581. HD textures, Xbox prompts and the HD opening for the Japanese editions and translated builds. |
 
 The portable compiler uses SHA-256-pinned native UCRT64 packages from

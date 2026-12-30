@@ -74,8 +74,10 @@ def edition(disc: str, options: set[str]) -> tuple[str, set[str]]:
         raise ValueError("The undub requires a North American ULUS-10584 dump.")
     if "theatre" in options and disc not in {"ULUS10584", "ULES01557"}:
         raise ValueError("Climax Theatre requires the North American or European dump.")
-    if options & {"is-hd", "portraits", "is-prompts"} and disc != "ULUS10584":
-        raise ValueError("The Innocent Sin visual packs are keyed to ULUS-10584.")
+    if "is-hd" in options and disc not in {"ULUS10584", "ULES01557"}:
+        raise ValueError("Innocent Sin HD interface requires ULUS-10584 or ULES-01557.")
+    if options & {"portraits", "is-prompts"} and disc != "ULUS10584":
+        raise ValueError("The Innocent Sin portrait and button prompt packs are keyed to ULUS-10584.")
     if "english" in options and disc != "NPJH50581":
         raise ValueError("The upstream English patch requires NPJH-50581. Already-patched ISOs can be built as supplied.")
     return profile, options
@@ -278,6 +280,11 @@ def install_visuals(args, options: set[str], game: Path) -> None:
     for mod, variant in selected:
         if not (game / "mods" / mod).is_dir():
             p2_mods.install_mod(mod, game, variant)
+    if "is-hd" in options and "french" in options:
+        progress(45, "Downloading the French HD interface add-on")
+        if not (game / "mods/is-hd-fr").is_dir():
+            archive = verified_download(args.work / "Downloads", "is_hd_fr", "P2IS-HD-FR-v1.2.1.zip")
+            p2_mods.install_mod("is-hd-fr", game, source=archive)
     if "autosave" in options:
         autosave_dir = game / "mods/autosave"
         autosave_dir.mkdir(parents=True, exist_ok=True)
@@ -417,6 +424,8 @@ def main() -> int:
                                    if quests else "")).encode()).hexdigest()[:16]
         if "french" in options:
             identity = hashlib.sha256(f"{identity}|{SOURCES['is_french']['sha256']}".encode()).hexdigest()[:16]
+            if "is-hd" in options:
+                identity = hashlib.sha256(f"{identity}|{SOURCES['is_hd_fr']['sha256']}".encode()).hexdigest()[:16]
         if args.python_decrypt_script:
             script_digest = prep.sha256_file(args.python_decrypt_script)
             identity = hashlib.sha256(f"{identity}|python|{script_digest}".encode()).hexdigest()[:16]
