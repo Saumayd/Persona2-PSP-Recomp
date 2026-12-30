@@ -55,6 +55,7 @@ jobs:
             -Output "Persona2-PSP-Android-Recompiler-$tag-win64.zip"
 
           $notes = "profiles\p2_common\releases\$tag.md"
+          New-Item -ItemType Directory -Path "release_stage" -Force | Out-Null
           if (Test-Path -LiteralPath $notes) {
             Copy-Item -LiteralPath $notes -Destination "release_stage\release-notes.md" -Force
           } else {

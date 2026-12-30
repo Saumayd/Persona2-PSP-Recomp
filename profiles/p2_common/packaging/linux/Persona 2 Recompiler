@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+folder=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+if ! python3 -c 'import sys, tkinter; assert sys.version_info >= (3,10)' 2>/dev/null; then
+    msg='Install Python 3.10 or newer and Tk (python3-tk on Debian or Ubuntu). See START-HERE.txt.'
+    if command -v zenity >/dev/null 2>&1; then zenity --error --text="$msg"
+    elif command -v kdialog >/dev/null 2>&1; then kdialog --error "$msg"
+    elif command -v xmessage >/dev/null 2>&1; then xmessage "$msg"
+    else echo "$msg" >&2; fi
+    exit 1
+fi
+exec python3 -B "$folder/profiles/p2_common/tools/linux_app.py"

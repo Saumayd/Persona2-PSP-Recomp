@@ -1,0 +1,47 @@
+PERSONA 2  /  Linux Desktop  /  v1.2
+
+Builds Persona 2: Innocent Sin and Eternal Punishment natively on 64-bit Linux
+from your own PSP ISO files. No game data is bundled.
+
+What's new in Linux v1.2 (Windows feature parity)
+- Multi-pass FSR 1.0 upscaler (12-tap EASU / 4-tap RGSS downsample / output-space RCAS).
+- 6 antialiasing options in F1 -> Video -> Anti-Aliasing (P2_AA=0..5):
+  Off, FXAA Quality, DLAA, MLAA, SMAA 1x (default), and NFAA (Normal Filter).
+- HD texture pack loading separated from opt-in HD Detail 2x smoothing.
+- Optional patches in both GUI and CLI: French v1.2.1 + French HD UI add-on,
+  HD interface (USA & EU), upscaled portraits, Japanese voices (undub),
+  JP PS1 restoration (uncensored), Xbox button prompts, Eternal Punishment HD
+  textures (ep-hd), restored EP opening, and Auto-Save & Quick-Resume.
+- Trusted local Python decryptor support alongside auto-built PSPDecrypt.
+- Test Vulkan / Test SW safe-video launchers alongside Play and Open folder.
+
+Easiest setup on Debian and Ubuntu
+Open Persona2-Linux-Desktop-v1.2-amd64.deb in your software installer (or run
+`sudo apt install ./Persona2-Linux-Desktop-v1.2-amd64.deb`), then launch
+"Persona 2 Recompiler" from your applications menu. Note that your distro
+repositories must provide libsdl3-dev (Ubuntu 25.04+, Debian Trixie/Sid, or a
+custom prefix via CMAKE_PREFIX_PATH).
+
+Portable setup
+Extract the entire archive to a permanent folder. Allow "Persona 2 Recompiler"
+to run as a program under Properties -> Permissions, or run:
+  ./"Persona 2 Recompiler"
+
+Dependencies
+Core: python3 python3-tk build-essential cmake ninja-build libsdl3-dev
+      libavcodec-dev libavutil-dev glslang-tools xdg-utils git libssl-dev
+      zlib1g-dev ca-certificates
+Optional patches:
+  xdelta3              (French translation, Japanese voices / undub)
+  p7zip-full | bsdtar  (undub, upscaled portraits)
+  python3-pycryptodome (Eternal Punishment HD textures)
+
+Note: Upstream Climax Theatre and Eternal Punishment English patchers require
+Windows. Supply an already-patched ISO if you want to play those on Linux.
+
+Workspaces
+  Desktop app: ~/.local/share/Persona2Recompiler/LinuxDesktop
+  CLI builder: ~/.local/share/Persona2Recompiler
+  PSPDecrypt:  ~/.cache/Persona2Recompiler
+
+Report issues: https://github.com/Saumayd/Persona2-PSP-Recomp/issues

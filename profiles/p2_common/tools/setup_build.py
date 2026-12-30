@@ -168,7 +168,12 @@ def verified_download(cache: Path, key: str, name: str) -> Path:
 
 
 def download_mega_pack(entry: dict, path: Path):
-    from Crypto.Cipher import AES
+    try:
+        from Crypto.Cipher import AES
+    except ImportError as exc:
+        raise ValueError(
+            "Eternal Punishment HD textures require pycryptodome (install python3-pycryptodome or run pip install pycryptodome)."
+        ) from exc
     # MEGA puts the public file key and IV in the author link fragment.
     raw = base64.urlsafe_b64decode(entry["mega_key"] + "=")
     cipher = AES.new(bytes(a ^ b for a, b in zip(raw[:16], raw[16:])), AES.MODE_CTR, nonce=raw[16:24])

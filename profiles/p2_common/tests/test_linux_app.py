@@ -1,0 +1,104 @@
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from test_prepare_p2_iso import make_iso
+import linux_app as app
+import linux_pspdecrypt as helper
+
+
+class AppTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="P2 Linux ")
+        self.addCleanup(directory.cleanup)
+        self.work = Path(directory.name)
+
+    def test_command_with_patches_and_decryptors(self):
+        iso = self.work / "disc $(test).iso"
+        saves = self.work / "old stick"
+        psx = self.work / "slps.bin"
+        with patch.object(app.shutil, "which", return_value=None):
+            args = app.build_command(
+                iso, saves, "", self.work, patches=["is-hd", "uncensored", "autosave"], psx_bin=psx
+            )
+            self.assertIn(str(iso), args)
+            self.assertIn(str(saves), args)
+            self.assertIn("--patches", args)
+            self.assertIn("autosave,is-hd,uncensored", args)
+            self.assertIn("--psx-bin", args)
+            self.assertIn(str(psx), args)
+            self.assertTrue(args[-1].endswith("linux_pspdecrypt.py"))
+        args = app.build_command(
+            iso, "", "", self.work, py_script="/opt/dec.py", py_interp="/usr/bin/python3"
+        )
+        self.assertIn("--python-decrypt-script", args)
+        self.assertIn("/opt/dec.py", args)
+        self.assertIn("--python-decrypt-interpreter", args)
+        self.assertNotIn("--pspdecrypt", args)
+
+    def test_patch_compatibility_and_video_test_env(self):
+        self.assertTrue(app.is_patch_compatible("ULUS10584|ULES01557", "p2is", "ULES01557", False))
+        self.assertFalse(app.is_patch_compatible("ULUS10584", "p2is", "ULES01557", False))
+        self.assertFalse(app.is_patch_compatible("ULUS10584|ULES01557", "p2is", "ULUS10584", True))
+        env = app.video_test_env({"P2_SW_GPU": "1", "KEEP": "yes"}, "P2_VULKAN")
+        self.assertEqual(env["P2_VULKAN"], "1")
+        self.assertNotIn("P2_SW_GPU", env)
+        self.assertEqual(env["P2_SAFE_VIDEO"], "1")
+        self.assertEqual(env["P2_AA"], "0")
+        self.assertEqual(env["KEEP"], "yes")
+
+    def test_helper_download_once(self):
+        def run(cmd, cwd, **kwargs):
+            if cmd[0] == "make":
+                (cwd / "pspdecrypt").touch()
+        with patch.object(helper.subprocess, "run", side_effect=run) as mock:
+            exe = helper.prepare(self.work)
+            self.assertEqual(helper.prepare(self.work), exe)
+            self.assertEqual(mock.call_count, 4)
+            self.assertIn(helper.REVISION, mock.call_args_list[1].args[0])
+
+    def test_gui(self):
+        try:
+            root = app.tk.Tk()
+        except app.tk.TclError as exc:
+            self.skipTest(str(exc))
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        gui = app.App(root, self.work)
+        root.update_idletasks()
+        iso = self.work / "my dump.iso"
+        iso.write_bytes(b"invalid")
+        gui.select("iso", str(iso))
+        self.assertEqual(gui.start["state"], "disabled")
+        for profile, disc in [("p2is", "ULUS-10584"), ("p2ep", "ULJM-06081")]:
+            make_iso(iso, disc, b"fixture")
+            gui.select("iso", str(iso))
+            self.assertIn(app.TITLES[profile], gui.detected["text"])
+            self.assertEqual(gui.start["state"], "normal")
+            self.assertTrue(gui.patch_rows["autosave"]["var"].get())
+            self.assertEqual(gui.patch_rows["theatre"]["check"]["state"], "disabled")
+            self.assertEqual(gui.patch_rows["english"]["check"]["state"], "disabled")
+            if disc == "ULUS-10584":
+                gui.patch_rows["portraits"]["var"].set(True)
+                gui._on_patch_toggle("portraits")
+                self.assertTrue(gui.patch_rows["is-hd"]["var"].get())
+            game = self.work / (profile + "-0123456789abcdef") / "build/bin" / profile
+            game.parent.mkdir(parents=True)
+            game.touch(mode=0o755)
+            self.assertNotIn(game, app.available(self.work).values())
+            gui.lines = []
+            gui.events.put("##step|66|Building")
+            gui.events.put("Ready: " + str(game))
+            gui.events.put(0)
+            gui.poll()
+            self.assertEqual(gui.bar["value"], 100)
+            with patch.object(app.subprocess, "Popen") as run:
+                gui.play.invoke()
+                run.assert_called_once_with([str(game)], cwd=game.parent, start_new_session=True)
+        self.assertEqual(len(app.available(self.work)), 2)
+        gui.cancelled = True
+        gui.finish(-15)
+        self.assertIn("cancelled", gui.status["text"])
+        with self.assertRaises(ValueError):
+            app.completed_path(self.work, str(self.work / "other"))

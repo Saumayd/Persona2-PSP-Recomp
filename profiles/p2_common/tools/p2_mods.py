@@ -190,9 +190,31 @@ def zip_path(name: str) -> PurePosixPath:
 def extract_archive(archive: Path, target: Path, *, verified_7z: bool = False) -> None:
     target.mkdir()
     if verified_7z:
-        # The only 7z used here is the portrait archive pinned above by SHA-256.
-        subprocess.run([resolve_tar_executable(), "-xf", str(archive), "-C", str(target)], check=True)
-        return
+        # Verified .7z archives are pinned by SHA-256 before extraction.
+        if os.name == "nt":
+            subprocess.run([resolve_tar_executable(), "-xf", str(archive), "-C", str(target)], check=True)
+            return
+        seven_zip = shutil.which("7z") or shutil.which("7zz") or shutil.which("7za")
+        if seven_zip:
+            subprocess.run([seven_zip, "x", "-y", f"-o{target}", str(archive)],
+                           stdin=subprocess.DEVNULL, check=True)
+            return
+        bsdtar = shutil.which("bsdtar")
+        if bsdtar:
+            subprocess.run([bsdtar, "-xf", str(archive), "-C", str(target)],
+                           stdin=subprocess.DEVNULL, check=True)
+            return
+        tar = shutil.which("tar")
+        if tar:
+            try:
+                subprocess.run([tar, "-xf", str(archive), "-C", str(target)],
+                               stdin=subprocess.DEVNULL, check=True)
+                return
+            except subprocess.CalledProcessError as exc:
+                raise ValueError(
+                    "Unable to extract .7z archive. Install p7zip-full (7z), 7zip, or libarchive-tools (bsdtar)."
+                ) from exc
+        raise ValueError("Extracting .7z archives requires 7z (p7zip-full / 7zip) or bsdtar on PATH.")
     with zipfile.ZipFile(archive) as package:
         infos = package.infolist()
         if len(infos) > 50000 or sum(info.file_size for info in infos) > MAX_EXTRACTED:
