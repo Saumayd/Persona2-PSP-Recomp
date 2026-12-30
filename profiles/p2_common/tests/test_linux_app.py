@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -67,6 +68,37 @@ class AppTests(unittest.TestCase):
         hint = app.distro_install_hint(["xdelta3"])
         self.assertIn("xdelta3", hint)
 
+    def test_restore_migrate_shortcut_and_update_parser(self):
+        src_exe = self.work / "p2is-0123456789abcdef/build/bin/p2is"
+        dst_exe = self.work / "p2is-fedcba9876543210/build/bin/p2is"
+        save_dir = src_exe.parent / "game/ms0/PSP/SAVEDATA/ULUS105840000"
+        save_dir.mkdir(parents=True)
+        (save_dir / "P2PTUMI.SAV").write_bytes(b"v1")
+        out_zip = self.work / "saves.zip"
+        self.assertEqual(app.backup_saves_zip(src_exe, out_zip), 1)
+        self.assertEqual(app.restore_saves_zip(dst_exe, out_zip, overwrite=False), 1)
+        self.assertEqual(app.restore_saves_zip(dst_exe, out_zip, overwrite=False), 0)
+        self.assertEqual(app.restore_saves_zip(dst_exe, out_zip, overwrite=True), 1)
+        dst_save = dst_exe.parent / "game/ms0/PSP/SAVEDATA/ULUS105840000/P2PTUMI.SAV"
+        dst_save.write_bytes(b"newer")
+        self.assertEqual(app.migrate_saves(src_exe, dst_exe, overwrite=False), 0)
+        self.assertEqual(dst_save.read_bytes(), b"newer")
+        self.assertEqual(app.migrate_saves(src_exe, dst_exe, overwrite=True), 1)
+        self.assertEqual(dst_save.read_bytes(), b"v1")
+
+        desk = self.work / "Desktop"
+        shortcut = app.create_desktop_shortcut("Innocent Sin · 89abcdef", dst_exe, desktop_dir=desk)
+        self.assertTrue(shortcut.is_file())
+        text = shortcut.read_text(encoding="utf-8")
+        self.assertIn(f'Exec="{dst_exe}"', text)
+        self.assertIn(f"Path={dst_exe.parent}", text)
+
+        payload = '[{"tag_name": "v1.2.1"}, {"tag_name": "linux-v1.3.0", "html_url": "https://example/1"}, {"tag_name": "linux-v1.2.1"}]'
+        parsed = app.parse_latest_linux_release(payload)
+        self.assertEqual(parsed, ((1, 3, 0), "https://example/1"))
+        self.assertTrue(app.is_newer_version((1, 2, 1), parsed[0]))
+        self.assertFalse(app.is_newer_version((1, 3, 0), parsed[0]))
+
     def test_helper_download_once(self):
         def run(cmd, cwd, **kwargs):
             if cmd[0] == "make":
@@ -84,7 +116,8 @@ class AppTests(unittest.TestCase):
             self.skipTest(str(exc))
         root.withdraw()
         self.addCleanup(root.destroy)
-        gui = app.App(root, self.work)
+        with patch.dict(os.environ, {"P2_NO_UPDATE_CHECK": "1"}):
+            gui = app.App(root, self.work)
         root.update_idletasks()
         iso = self.work / "my dump.iso"
         iso.write_bytes(b"invalid")

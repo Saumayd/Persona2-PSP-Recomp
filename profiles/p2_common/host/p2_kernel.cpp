@@ -489,7 +489,10 @@ bool Kernel::pace_to_real_time() {
     }
     const std::int64_t real_us = std::chrono::duration_cast<std::chrono::microseconds>(now - pacing_real_base_).count();
     const std::int64_t virtual_us = static_cast<std::int64_t>(now_us_ - pacing_virtual_base_);
-    const std::int64_t ahead_us = virtual_us - real_us;
+    const std::int64_t scaled_virtual_us = (speed_multiplier_ > 1.01f || speed_multiplier_ < 0.99f)
+        ? static_cast<std::int64_t>(static_cast<double>(virtual_us) / static_cast<double>(speed_multiplier_))
+        : virtual_us;
+    const std::int64_t ahead_us = scaled_virtual_us - real_us;
     constexpr std::int64_t kMinSleepUs = 500;
     constexpr std::int64_t kMaxSleepUs = 100000;
     constexpr std::int64_t kMaxLagUs = 150000;

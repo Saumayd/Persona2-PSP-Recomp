@@ -27,10 +27,26 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
+
+#if defined(P2_HAS_SDL3)
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+#endif
 
 namespace p2_psp {
 namespace {
@@ -77,7 +93,7 @@ enum Tab0Item : int {
 
 constexpr int kTab0ItemCount = kTab0Count;
 constexpr std::array<int, 7> k2dFilterOrder{0, 2, 3, 4, 5, 6, 7};
-constexpr int kTab1ItemCount = 14;
+constexpr int kTab1ItemCount = 17;
 constexpr int kControlsVisibleRows = 10;
 constexpr int kTab2ItemCount = kGameActionCount + 2; // 16 actions + Reset Controls + Save & Back
 constexpr int kCheatsVisibleRows = 10;
@@ -101,6 +117,9 @@ constexpr std::array<const char *, kTab0ItemCount> kTab0Labels{{
 
 constexpr std::array<const char *, kTab1ItemCount> kTab1Labels{{
     "Game Sim Speed",
+    "Turbo Speed",
+    "Focus Loss",
+    "Swap O/X",
     "VSync",
     "FPS Overlay",
     "Prompt Style",
@@ -117,7 +136,47 @@ constexpr std::array<const char *, kTab1ItemCount> kTab1Labels{{
 }};
 
 constexpr float kPanelW = 442.0f;
-constexpr float kPanelH = 266.0f;
+constexpr float kPanelH = 278.0f;
+
+[[nodiscard]] float tab_row_step(int tab) noexcept { return tab == 1 ? 12.6f : 14.3f; }
+[[nodiscard]] float tab_row_h(int tab) noexcept { return tab == 1 ? 11.4f : 13.0f; }
+
+[[nodiscard]] const char *window_mode_label(int mode) noexcept {
+    switch (mode) {
+    case 1: return "Borderless";
+    case 2: return "Fullscreen";
+    case 0:
+    default: return "Windowed";
+    }
+}
+
+[[nodiscard]] const char *turbo_speed_label(int mode) noexcept {
+    switch (mode) {
+    case 1: return "3x (Hold ` / F4)";
+    case 2: return "4x (Hold ` / F4)";
+    case 0:
+    default: return "2x (Hold ` / F4)";
+    }
+}
+
+[[nodiscard]] float turbo_speed_factor(int mode) noexcept {
+    switch (mode) {
+    case 1: return 3.0f;
+    case 2: return 4.0f;
+    case 0:
+    default: return 2.0f;
+    }
+}
+
+[[nodiscard]] const char *focus_loss_label(int mode) noexcept {
+    switch (mode) {
+    case 1: return "Mute Audio";
+    case 2: return "Pause Game";
+    case 3: return "Mute & Pause";
+    case 0:
+    default: return "Keep Running";
+    }
+}
 
 [[nodiscard]] std::int64_t steady_now_ms() noexcept {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -548,7 +607,14 @@ void SdlHost::load_config() {
         const std::string val_str = trim_copy(line.substr(eq + 1u));
         const int val = std::atoi(val_str.c_str());
         if (key == "resolution_index") settings_.resolution_index = std::clamp(val, 0, static_cast<int>(kResolutions.size()) - 1);
-        else if (key == "fullscreen") settings_.fullscreen = (val != 0);
+        else if (key == "fullscreen") {
+            settings_.fullscreen = (val != 0);
+            if (settings_.window_mode == 0 && settings_.fullscreen) settings_.window_mode = 2;
+        }
+        else if (key == "window_mode") {
+            settings_.window_mode = std::clamp(val, 0, 2);
+            settings_.fullscreen = (settings_.window_mode != 0);
+        }
         else if (key == "scaling_mode") settings_.scaling_mode = std::clamp(val, 0, 3);
 #if defined(P2_ANDROID_APP)
         else if (key == "touch_auto_fade") touch_auto_fade_ = val != 0;
@@ -562,6 +628,10 @@ void SdlHost::load_config() {
         else if (key == "frame_gen") settings_.frame_gen = std::clamp(val, 0, 2);
         else if (key == "framerate_mode") settings_.framerate_mode = std::clamp(val, 0, 3);
         else if (key == "sim_speed_mode") settings_.sim_speed_mode = std::clamp(val, 0, 1);
+        else if (key == "turbo_speed") settings_.turbo_speed = std::clamp(val, 0, 2);
+        else if (key == "focus_loss_mode") settings_.focus_loss_mode = std::clamp(val, 0, 3);
+        else if (key == "swap_confirm") settings_.swap_confirm = (val != 0);
+        else if (key == "quicksave_slot") settings_.quicksave_slot = std::clamp(val, 0, 9);
         else if (key == "vsync") settings_.vsync = (val != 0);
         else if (key == "show_fps_hud") settings_.show_fps_hud = (val != 0);
         else if (key == "master_volume") settings_.master_volume = std::clamp(val, 0, 100);
@@ -611,7 +681,8 @@ void SdlHost::save_config(bool force_user_save) const {
         std::ofstream out(target_path, std::ios::trunc);
         if (!out) return;
         out << "resolution_index=" << settings_.resolution_index << "\n"
-            << "fullscreen=" << (settings_.fullscreen ? 1 : 0) << "\n"
+            << "fullscreen=" << (settings_.window_mode != 0 ? 1 : 0) << "\n"
+            << "window_mode=" << settings_.window_mode << "\n"
             << "scaling_mode=" << settings_.scaling_mode << "\n"
 #if defined(P2_ANDROID_APP)
             << "touch_auto_fade=" << touch_auto_fade_ << "\n"
@@ -625,6 +696,10 @@ void SdlHost::save_config(bool force_user_save) const {
             << "frame_gen=" << settings_.frame_gen << "\n"
             << "framerate_mode=" << settings_.framerate_mode << "\n"
             << "sim_speed_mode=" << settings_.sim_speed_mode << "\n"
+            << "turbo_speed=" << settings_.turbo_speed << "\n"
+            << "focus_loss_mode=" << settings_.focus_loss_mode << "\n"
+            << "swap_confirm=" << (settings_.swap_confirm ? 1 : 0) << "\n"
+            << "quicksave_slot=" << settings_.quicksave_slot << "\n"
             << "vsync=" << (settings_.vsync ? 1 : 0) << "\n"
             << "show_fps_hud=" << (settings_.show_fps_hud ? 1 : 0) << "\n"
             << "master_volume=" << settings_.master_volume << "\n"
@@ -704,7 +779,23 @@ void SdlHost::apply_framerate_setting() {
     }
 #endif
     kernel().set_real_time_pacing(lock_30hz_ && (settings_.sim_speed_mode == 0) && !headless_);
+    kernel().set_speed_multiplier(active_speed_multiplier());
     update_title();
+}
+
+bool SdlHost::is_turbo_active() const noexcept {
+    return (turbo_held_ || turbo_toggled_) && !settings_open_ && !headless_;
+}
+
+float SdlHost::active_speed_multiplier() const noexcept {
+    return is_turbo_active() ? turbo_speed_factor(settings_.turbo_speed) : 1.0f;
+}
+
+void SdlHost::update_focus_and_speed_state() {
+    const bool env_mute = (std::getenv("P2_MUTE") != nullptr);
+    const bool focus_mute = !window_focused_ && (settings_.focus_loss_mode == 1 || settings_.focus_loss_mode == 3);
+    set_muted(settings_.muted || env_mute || focus_mute);
+    kernel().set_speed_multiplier(active_speed_multiplier());
 }
 
 void SdlHost::install_gpu_sinks() {
@@ -902,12 +993,29 @@ void SdlHost::apply_window_and_graphics(bool resize_window) {
         (void)resize_window;
         fullscreen_ = true;
 #else
+        settings_.fullscreen = (settings_.window_mode != 0);
         fullscreen_ = settings_.fullscreen;
-        SDL_SetWindowFullscreen(window_, settings_.fullscreen);
-        if (resize_window && !settings_.fullscreen) {
+        if (settings_.window_mode == 0) {
+            SDL_SetWindowFullscreen(window_, false);
+            if (resize_window) {
+                const auto &preset = kResolutions[static_cast<std::size_t>(settings_.resolution_index)];
+                SDL_SetWindowSize(window_, preset.w, preset.h);
+                SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+            }
+        } else if (settings_.window_mode == 1) {
+            // Borderless desktop fullscreen (null mode) avoids exclusive mode switches and alt-tab flicker.
+            SDL_SetWindowFullscreenMode(window_, nullptr);
+            SDL_SetWindowFullscreen(window_, true);
+        } else {
+            const SDL_DisplayID disp = SDL_GetDisplayForWindow(window_);
             const auto &preset = kResolutions[static_cast<std::size_t>(settings_.resolution_index)];
-            SDL_SetWindowSize(window_, preset.w, preset.h);
-            SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+            SDL_DisplayMode chosen{};
+            if (disp != 0 && SDL_GetClosestFullscreenDisplayMode(disp, preset.w, preset.h, 0.0f, true, &chosen)) {
+                SDL_SetWindowFullscreenMode(window_, &chosen);
+            } else {
+                SDL_SetWindowFullscreenMode(window_, nullptr);
+            }
+            SDL_SetWindowFullscreen(window_, true);
         }
 #endif
     }
@@ -922,7 +1030,7 @@ void SdlHost::apply_window_and_graphics(bool resize_window) {
         SDL_SetRenderVSync(renderer_, want_sw_vsync ? 1 : 0);
     }
     set_master_volume(settings_.master_volume);
-    set_muted(settings_.muted || (std::getenv("P2_MUTE") != nullptr));
+    update_focus_and_speed_state();
     {
         std::lock_guard<std::mutex> lock(audio_mutex_);
         audio_quality_ = settings_.audio_quality;
@@ -953,7 +1061,9 @@ std::filesystem::path SdlHost::autosave_backup_path() const {
 }
 
 std::filesystem::path SdlHost::quicksave_path() const {
-    return savestate_dir_ / "quicksave.p2s";
+    const int slot = std::clamp(settings_.quicksave_slot, 0, 9);
+    if (slot == 0) return savestate_dir_ / "quicksave.p2s";
+    return savestate_dir_ / ("quicksave_" + std::to_string(slot) + ".p2s");
 }
 
 void SdlHost::show_toast(std::string message, double seconds) {
@@ -1095,9 +1205,10 @@ void SdlHost::service_top_level_step(psprecomp::Runtime &rt) {
         break;
     }
     case PendingStateOp::QuickSave: {
+        const int slot = std::clamp(settings_.quicksave_slot, 0, 9);
         if (capture_savestate_file(rt, gpu_.ge(), state_disc_id_, state_profile_id_, quicksave_path(), nullptr)) {
             refresh_savestate_info();
-            show_toast("Quick-Saved!", 3.0);
+            show_toast("Quick-Saved Slot " + std::to_string(slot) + "!", 3.0);
         } else {
             show_toast("Quick-Save paused during cutscene/IO", 3.0);
         }
@@ -1110,7 +1221,7 @@ void SdlHost::service_top_level_step(psprecomp::Runtime &rt) {
         break;
     }
     case PendingStateOp::QuickLoad:
-        finish_restore(quicksave_path(), "Quick-Save");
+        finish_restore(quicksave_path(), "Quick-Save Slot " + std::to_string(std::clamp(settings_.quicksave_slot, 0, 9)));
         break;
     case PendingStateOp::None:
         break;
@@ -1297,6 +1408,7 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
         settings_.hd_textures = false;
         settings_.xbrz_scale = 0;
         settings_.internal_scale = 1;
+        settings_.window_mode = 0;
         settings_.fullscreen = false;
         settings_.resolution_index = 1;
     }
@@ -1422,10 +1534,15 @@ void SdlHost::adjust_menu_item(int index, int delta) {
         case kTab0PostShader: settings_.shader_preset = wrap_index(settings_.shader_preset, delta, 9); break;
         case kTab0WindowRes:
             settings_.resolution_index = wrap_index(settings_.resolution_index, delta, static_cast<int>(kResolutions.size()));
+            settings_.window_mode = 0;
             settings_.fullscreen = false;
             resize_win = true;
             break;
-        case kTab0WindowMode: settings_.fullscreen = !settings_.fullscreen; break;
+        case kTab0WindowMode:
+            settings_.window_mode = wrap_index(settings_.window_mode, delta, 3);
+            settings_.fullscreen = (settings_.window_mode != 0);
+            resize_win = (settings_.window_mode == 0);
+            break;
         case kTab0Scaling: settings_.scaling_mode = wrap_index(settings_.scaling_mode, delta, 4); break;
         case kTab0Upscaler: settings_.texture_filter = wrap_index(settings_.texture_filter, delta, 5); break;
         case kTab0AntiAliasing: settings_.aa_mode = wrap_index(settings_.aa_mode, delta, 6); break;
@@ -1447,31 +1564,33 @@ void SdlHost::adjust_menu_item(int index, int delta) {
     } else if (menu_tab_ == 1) {
         switch (index) {
         case 0: settings_.sim_speed_mode = wrap_index(settings_.sim_speed_mode, delta, 2); break;
-        case 1: settings_.vsync = !settings_.vsync; break;
-        case 2: settings_.show_fps_hud = !settings_.show_fps_hud; break;
-        case 3: settings_.prompt_style = wrap_index(settings_.prompt_style, delta, 5); break;
-        case 4: settings_.show_control_hints = !settings_.show_control_hints; break;
-        case 5: settings_.audio_quality = wrap_index(settings_.audio_quality, delta, 2); break;
-        case 6:
+        case 1: settings_.turbo_speed = wrap_index(settings_.turbo_speed, delta, 3); break;
+        case 2: settings_.focus_loss_mode = wrap_index(settings_.focus_loss_mode, delta, 4); break;
+        case 3: settings_.swap_confirm = !settings_.swap_confirm; break;
+        case 4: settings_.vsync = !settings_.vsync; break;
+        case 5: settings_.show_fps_hud = !settings_.show_fps_hud; break;
+        case 6: settings_.prompt_style = wrap_index(settings_.prompt_style, delta, 5); break;
+        case 7: settings_.show_control_hints = !settings_.show_control_hints; break;
+        case 8: settings_.audio_quality = wrap_index(settings_.audio_quality, delta, 2); break;
+        case 9:
             settings_.master_volume = std::clamp(settings_.master_volume + delta * 10, 0, 100);
             if (settings_.master_volume > 0 && settings_.muted && delta > 0) settings_.muted = false;
             break;
-        case 7: settings_.muted = !settings_.muted; break;
-        case 8:
+        case 10: settings_.muted = !settings_.muted; break;
+        case 11:
             settings_.autosave_mode = wrap_index(settings_.autosave_mode, delta, 5);
             last_autosave_time_ = std::chrono::steady_clock::now();
             break;
-        case 9: settings_.autosave_resume = wrap_index(settings_.autosave_resume, delta, 3); break;
-        case 10: settings_.discord_rpc = !settings_.discord_rpc; break;
-        case 11:
-            changed = false;
-            save_config(true);
-            settings_open_ = false;
-            eat_game_input_ = true;
-            last_ui_activity_ = std::chrono::steady_clock::now();
-            request_state_op(PendingStateOp::QuickSave);
+        case 12: settings_.autosave_resume = wrap_index(settings_.autosave_resume, delta, 3); break;
+        case 13: settings_.discord_rpc = !settings_.discord_rpc; break;
+        case 14:
+            if (delta != 0) {
+                settings_.quicksave_slot = wrap_index(settings_.quicksave_slot, delta, 10);
+                refresh_savestate_info();
+                changed = false;
+            }
             break;
-        case 12:
+        case 15:
             if (delta != 0 && (!autosave_info_.valid || !quicksave_info_.valid)) {
                 desktop_load_slot_ = autosave_info_.valid ? 0 : 1;
             } else if (delta != 0) {
@@ -1479,7 +1598,7 @@ void SdlHost::adjust_menu_item(int index, int delta) {
             }
             changed = false;
             break;
-        case 13:
+        case 16:
             settings_open_ = false;
             eat_game_input_ = true;
             last_ui_activity_ = std::chrono::steady_clock::now();
@@ -1542,12 +1661,12 @@ void SdlHost::activate_menu_item(int index) {
         capturing_pad_ = (controls_col_ == 1);
         return;
     }
-    if (menu_tab_ == 1 && (index == 11 || index == 12)) {
+    if (menu_tab_ == 1 && (index == 14 || index == 15)) {
         save_config(true);
         settings_open_ = false;
         eat_game_input_ = true;
         last_ui_activity_ = std::chrono::steady_clock::now();
-        if (index == 11) {
+        if (index == 14) {
             request_state_op(PendingStateOp::QuickSave);
         } else {
             const bool pick_quick = (desktop_load_slot_ == 1 && quicksave_info_.valid) ||
@@ -1621,9 +1740,11 @@ void SdlHost::handle_overlay_mouse_move(float win_x, float win_y) {
     }
 
     const int count = current_tab_item_count();
+    const float r_step = tab_row_step(menu_tab_);
+    const float r_h = tab_row_h(menu_tab_);
     for (int i = 0; i < count; ++i) {
-        const float y = m.row_y0 + static_cast<float>(i) * m.row_step;
-        if (point_in_rect(lx, ly, m.row_x, y, m.row_w, m.row_h)) {
+        const float y = m.row_y0 + static_cast<float>(i) * r_step;
+        if (point_in_rect(lx, ly, m.row_x, y, m.row_w, r_h)) {
             menu_cursor_ = i;
             return;
         }
@@ -1723,14 +1844,20 @@ void SdlHost::handle_overlay_mouse_click(float win_x, float win_y) {
     }
 
     const int count = current_tab_item_count();
+    const float r_step = tab_row_step(menu_tab_);
+    const float r_h = tab_row_h(menu_tab_);
     const int action_start = (menu_tab_ == 1) ? (count - 3) : (count - 2);
     for (int i = 0; i < count; ++i) {
-        const float y = m.row_y0 + static_cast<float>(i) * m.row_step;
-        if (point_in_rect(lx, ly, m.row_x, y, m.row_w, m.row_h)) {
+        const float y = m.row_y0 + static_cast<float>(i) * r_step;
+        if (point_in_rect(lx, ly, m.row_x, y, m.row_w, r_h)) {
             menu_cursor_ = i;
             if (i < action_start) {
                 const float mid = m.row_x + 305.0f;
                 adjust_menu_item(i, (lx >= m.row_x + 170.0f && lx < mid) ? -1 : 1);
+            } else if (menu_tab_ == 1 && i == 14 && lx >= m.row_x + 170.0f && lx < m.row_x + 250.0f) {
+                adjust_menu_item(i, -1);
+            } else if (menu_tab_ == 1 && i == 14 && lx >= m.row_x + 350.0f) {
+                adjust_menu_item(i, 1);
             } else {
                 activate_menu_item(i);
             }
@@ -2004,7 +2131,52 @@ void SdlHost::pump_events(bool force) {
             }
             continue;
         }
+#if !defined(P2_ANDROID_APP)
+        if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST || ev.type == SDL_EVENT_WINDOW_MINIMIZED) {
+            window_focused_ = false;
+            turbo_held_ = false;
+            update_focus_and_speed_state();
+        } else if (ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED || ev.type == SDL_EVENT_WINDOW_RESTORED) {
+            window_focused_ = true;
+            update_focus_and_speed_state();
+        }
+#endif
+        if (ev.type == SDL_EVENT_KEY_UP && ev.key.key == SDLK_GRAVE) {
+            turbo_held_ = false;
+            update_focus_and_speed_state();
+        }
         if (ev.type == SDL_EVENT_KEY_DOWN) {
+            if (ev.key.key == SDLK_GRAVE && !settings_open_ && capturing_action_ < 0) {
+                if (!turbo_held_) {
+                    turbo_held_ = true;
+                    update_focus_and_speed_state();
+                }
+                continue;
+            }
+            if (ev.key.key == SDLK_F4 && !ev.key.repeat && (ev.key.mod & SDL_KMOD_ALT) == 0 &&
+                !settings_open_ && capturing_action_ < 0) {
+                turbo_toggled_ = !turbo_toggled_;
+                update_focus_and_speed_state();
+                show_toast(turbo_toggled_
+                    ? std::string("Turbo ON (") + turbo_speed_label(settings_.turbo_speed) + ")"
+                    : "Turbo OFF (1.0x)", 2.0);
+                continue;
+            }
+            if ((ev.key.key == SDLK_F6 || ev.key.key == SDLK_F7) && !ev.key.repeat && capturing_action_ < 0) {
+                const int dir = (ev.key.key == SDLK_F6) ? -1 : 1;
+                settings_.quicksave_slot = wrap_index(settings_.quicksave_slot, dir, 10);
+                refresh_savestate_info();
+                save_config();
+                const std::string info_txt = quicksave_info_.valid
+                    ? format_savestate_timestamp(quicksave_info_.timestamp_epoch)
+                    : "empty";
+                show_toast("Quick-Save Slot " + std::to_string(settings_.quicksave_slot) + " (" + info_txt + ")", 2.5);
+                continue;
+            }
+            if (ev.key.key == SDLK_F12 && !ev.key.repeat && capturing_action_ < 0) {
+                pending_screenshot_ = true;
+                continue;
+            }
             if ((ev.key.key == SDLK_F1 || ev.key.key == SDLK_F10) && !ev.key.repeat) {
                 capturing_action_ = -1;
                 settings_open_ = !settings_open_;
@@ -2239,8 +2411,9 @@ void SdlHost::pump_events(bool force) {
         last_pad_.quit_requested = quit;
     }
     if (last_pad_.toggle_fullscreen) {
-        settings_.fullscreen = !settings_.fullscreen;
-        apply_window_and_graphics(false);
+        settings_.window_mode = (settings_.window_mode == 0) ? 1 : 0;
+        settings_.fullscreen = (settings_.window_mode != 0);
+        apply_window_and_graphics(settings_.window_mode == 0);
         save_config();
     }
     if (last_pad_.toggle_30hz_lock) {
@@ -2297,6 +2470,23 @@ void SdlHost::pump_events(bool force) {
             }
         }
     }
+#if !defined(P2_ANDROID_APP)
+    while (!window_focused_ && (settings_.focus_loss_mode == 2 || settings_.focus_loss_mode == 3) &&
+           !headless_ && !script_only_input_ && max_frames_ == 0u && !last_pad_.quit_requested) {
+        SDL_Event wait_ev{};
+        if (SDL_WaitEventTimeout(&wait_ev, 50)) {
+            if (wait_ev.type == SDL_EVENT_QUIT) {
+                last_pad_.quit_requested = true;
+                break;
+            }
+            if (wait_ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED || wait_ev.type == SDL_EVENT_WINDOW_RESTORED) {
+                window_focused_ = true;
+                update_focus_and_speed_state();
+                break;
+            }
+        }
+    }
+#endif
 #endif
 }
 
@@ -2311,9 +2501,47 @@ void SdlHost::apply_auto_input(PadSnapshot &snap) const {
 PadSnapshot SdlHost::poll_input() {
     pump_events(false);
     PadSnapshot snap = last_pad_;
+    if (settings_.swap_confirm && !settings_open_) {
+        const bool has_cross = (snap.buttons & psp_button::kCross) != 0u;
+        const bool has_circle = (snap.buttons & psp_button::kCircle) != 0u;
+        snap.buttons &= ~(psp_button::kCross | psp_button::kCircle);
+        if (has_cross) snap.buttons |= psp_button::kCircle;
+        if (has_circle) snap.buttons |= psp_button::kCross;
+    }
     apply_auto_input(snap);
     if (script_only_input_ && snap.buttons != 0u) seen_game_input_ = true;
     return snap;
+}
+
+void SdlHost::save_screenshot_rgba(int w, int h, const std::uint32_t *rgba) {
+#if !defined(P2_HAS_SDL3)
+    (void)w; (void)h; (void)rgba;
+#else
+    if (w <= 0 || h <= 0 || rgba == nullptr) return;
+    std::filesystem::path base_dir = game_dir_.empty() ? std::filesystem::current_path() : game_dir_.parent_path();
+    std::filesystem::path shot_dir = base_dir / "screenshots";
+    std::error_code ec;
+    std::filesystem::create_directories(shot_dir, ec);
+    const std::time_t now_t = std::time(nullptr);
+    std::tm tm_buf{};
+#if defined(_WIN32)
+    localtime_s(&tm_buf, &now_t);
+#else
+    localtime_r(&now_t, &tm_buf);
+#endif
+    char stamp[48]{};
+    std::snprintf(stamp, sizeof(stamp), "persona2-%04d%02d%02d-%02d%02d%02d-%llu.png",
+        tm_buf.tm_year + 1900, tm_buf.tm_mon + 1, tm_buf.tm_mday,
+        tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec,
+        static_cast<unsigned long long>(presented_frames_));
+    const std::filesystem::path out_path = shot_dir / stamp;
+    if (stbi_write_png(out_path.string().c_str(), w, h, 4, rgba, w * 4)) {
+        show_toast("Screenshot saved: " + std::string(stamp), 3.0);
+        std::cout << "[screenshot] Saved " << out_path << "\n";
+    } else {
+        show_toast("Screenshot failed to write PNG", 3.0);
+    }
+#endif
 }
 
 std::string SdlHost::frame_dump_path() const {
@@ -2682,19 +2910,22 @@ void SdlHost::render_overlay(int backend_kind) {
 
     if (menu_tab_ < 2) {
         const int count = current_tab_item_count();
+        const float r_step = tab_row_step(menu_tab_);
+        const float r_h = tab_row_h(menu_tab_);
+        const float text_off_y = menu_tab_ == 1 ? 2.0f : 3.0f;
         for (int i = 0; i < count; ++i) {
-            const float y = m.row_y0 + static_cast<float>(i) * m.row_step;
+            const float y = m.row_y0 + static_cast<float>(i) * r_step;
             const bool selected = (i == menu_cursor_);
             if (selected) {
-                fill_rect(m.row_x, y, m.row_w, m.row_h, 52, 82, 138, 235);
-                stroke_rect(m.row_x, y, m.row_w, m.row_h, 155, 200, 255, 255);
+                fill_rect(m.row_x, y, m.row_w, r_h, 52, 82, 138, 235);
+                stroke_rect(m.row_x, y, m.row_w, r_h, 155, 200, 255, 255);
             } else {
-                fill_rect(m.row_x, y, m.row_w, m.row_h, 22, 28, 44, 190);
+                fill_rect(m.row_x, y, m.row_w, r_h, 22, 28, 44, 190);
             }
 
             const char *label = menu_tab_ == 0 ? kTab0Labels[static_cast<std::size_t>(i)]
                                                : kTab1Labels[static_cast<std::size_t>(i)];
-            draw_text(m.row_x + 8.0f, y + 3.0f, label,
+            draw_text(m.row_x + 8.0f, y + text_off_y, label,
                 selected ? 255 : 210, selected ? 255 : 220, selected ? 255 : 235, 255);
 
             char val_buf[72]{};
@@ -2716,7 +2947,7 @@ void SdlHost::render_overlay(int backend_kind) {
                 case 3: std::snprintf(val_buf, sizeof(val_buf), "< %s >", xbrz_label(settings_.xbrz_scale)); break;
                 case 4: std::snprintf(val_buf, sizeof(val_buf), "< %s >", shader_label(settings_.shader_preset)); break;
                 case 5: std::snprintf(val_buf, sizeof(val_buf), "< %s >", kResolutions[static_cast<std::size_t>(settings_.resolution_index)].label); break;
-                case 6: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.fullscreen ? "Fullscreen" : "Windowed"); break;
+                case 6: std::snprintf(val_buf, sizeof(val_buf), "< %s >", window_mode_label(settings_.window_mode)); break;
                 case 7: std::snprintf(val_buf, sizeof(val_buf), "< %s >", scaling_label(settings_.scaling_mode)); break;
                 case 8: std::snprintf(val_buf, sizeof(val_buf), "< %s >", upscaler_label(settings_.texture_filter)); break;
                 case 9: std::snprintf(val_buf, sizeof(val_buf), "< %s >", aa_mode_label(settings_.aa_mode)); break;
@@ -2729,18 +2960,30 @@ void SdlHost::render_overlay(int backend_kind) {
             } else {
                 switch (i) {
                 case 0: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.sim_speed_mode == 0 ? "1.0x Normal (30Hz)" : "Unlocked Speed"); break;
-                case 1: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.vsync ? "On" : "Off"); break;
-                case 2: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.show_fps_hud ? "On" : "Off"); break;
-                case 3: std::snprintf(val_buf, sizeof(val_buf), "< %s >", prompt_style_label(settings_.prompt_style, input_.detected_controller_family())); break;
-                case 4: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.show_control_hints ? "On" : "Off"); break;
-                case 5: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.audio_quality == 1 ? "Hi-Fi (Clean)" : "Standard"); break;
-                case 6: std::snprintf(val_buf, sizeof(val_buf), "< %d%% >", settings_.master_volume); break;
-                case 7: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.muted ? "Muted" : "Active"); break;
-                case 8: std::snprintf(val_buf, sizeof(val_buf), "< %s >", autosave_mode_label(settings_.autosave_mode)); break;
-                case 9: std::snprintf(val_buf, sizeof(val_buf), "< %s >", autosave_resume_label(settings_.autosave_resume)); break;
-                case 10: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.discord_rpc ? "Active" : "Off"); break;
-                case 11: std::snprintf(val_buf, sizeof(val_buf), "[Save State Now]"); break;
-                case 12: {
+                case 1: std::snprintf(val_buf, sizeof(val_buf), "< %s >", turbo_speed_label(settings_.turbo_speed)); break;
+                case 2: std::snprintf(val_buf, sizeof(val_buf), "< %s >", focus_loss_label(settings_.focus_loss_mode)); break;
+                case 3: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.swap_confirm ? "On (JP -> US)" : "Off (Default)"); break;
+                case 4: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.vsync ? "On" : "Off"); break;
+                case 5: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.show_fps_hud ? "On" : "Off"); break;
+                case 6: std::snprintf(val_buf, sizeof(val_buf), "< %s >", prompt_style_label(settings_.prompt_style, input_.detected_controller_family())); break;
+                case 7: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.show_control_hints ? "On" : "Off"); break;
+                case 8: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.audio_quality == 1 ? "Hi-Fi (Clean)" : "Standard"); break;
+                case 9: std::snprintf(val_buf, sizeof(val_buf), "< %d%% >", settings_.master_volume); break;
+                case 10: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.muted ? "Muted" : "Active"); break;
+                case 11: std::snprintf(val_buf, sizeof(val_buf), "< %s >", autosave_mode_label(settings_.autosave_mode)); break;
+                case 12: std::snprintf(val_buf, sizeof(val_buf), "< %s >", autosave_resume_label(settings_.autosave_resume)); break;
+                case 13: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.discord_rpc ? "Active" : "Off"); break;
+                case 14: {
+                    const int slot = std::clamp(settings_.quicksave_slot, 0, 9);
+                    if (quicksave_info_.valid) {
+                        const std::string ts = format_savestate_timestamp(quicksave_info_.timestamp_epoch);
+                        std::snprintf(val_buf, sizeof(val_buf), "< Slot %d %s > [Save]", slot, ts.c_str());
+                    } else {
+                        std::snprintf(val_buf, sizeof(val_buf), "< Slot %d empty > [Save]", slot);
+                    }
+                    break;
+                }
+                case 15: {
                     const bool use_quick = (desktop_load_slot_ == 1 && quicksave_info_.valid) ||
                                            (!autosave_info_.valid && quicksave_info_.valid);
                     const SaveStateInfo &picked = use_quick ? quicksave_info_ : autosave_info_;
@@ -2752,11 +2995,11 @@ void SdlHost::render_overlay(int backend_kind) {
                     }
                     break;
                 }
-                case 13: std::snprintf(val_buf, sizeof(val_buf), "[Save & Back]"); break;
+                case 16: std::snprintf(val_buf, sizeof(val_buf), "[Save & Back]"); break;
                 default: break;
                 }
             }
-            draw_text(m.row_x + 170.0f, y + 3.0f, val_buf,
+            draw_text(m.row_x + 170.0f, y + text_off_y, val_buf,
                 selected ? 255 : 170, selected ? 235 : 210, selected ? 130 : 255, 255);
         }
     } else if (menu_tab_ == 2) {
@@ -2955,6 +3198,13 @@ bool SdlHost::render_and_present_pixels(const std::uint32_t *src_rgba) {
     SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
     SDL_RenderClear(renderer_);
     SDL_RenderTexture(renderer_, present_tex, src_ptr, &dst);
+    if (pending_screenshot_) {
+        pending_screenshot_ = false;
+        const int sw = present_tex == fsr_texture_ ? fsr_tex_w_ : static_cast<int>(kPspWidth);
+        const int sh = present_tex == fsr_texture_ ? fsr_tex_h_ : static_cast<int>(kPspHeight);
+        const auto *px = present_tex == fsr_texture_ ? fsr_rgba_.data() : src_rgba;
+        save_screenshot_rgba(sw, sh, px);
+    }
     render_overlay(0);
     const FrameTiming timing(TimingPhase::Present);
     return SDL_RenderPresent(renderer_);
@@ -2964,12 +3214,32 @@ bool SdlHost::render_and_present_pixels(const std::uint32_t *src_rgba) {
 bool SdlHost::render_and_present_hw(float interp_t, int frame_gen_mode, bool allow_vsync, bool scheduled) {
     if (active_backend_ >= 2) {
         sdl_gpu_.render_scene_pass(interp_t, frame_gen_mode);
+        if (pending_screenshot_) {
+            pending_screenshot_ = false;
+            std::vector<std::uint32_t> bb;
+            int bw = 0, bh = 0;
+            if (sdl_gpu_.capture_backbuffer_rgba(bb, bw, bh) && !bb.empty()) {
+                save_screenshot_rgba(bw, bh, bb.data());
+            } else {
+                show_toast("Screenshot capture unavailable", 2.5);
+            }
+        }
         render_overlay(2);
         maybe_dump_hw_frame();
         const FrameTiming timing(TimingPhase::Present);
         return sdl_gpu_.present(allow_vsync, scheduled);
     }
     d3d11_gpu_.render_scene_pass(interp_t, frame_gen_mode);
+    if (pending_screenshot_) {
+        pending_screenshot_ = false;
+        std::vector<std::uint32_t> bb;
+        int bw = 0, bh = 0;
+        if (d3d11_gpu_.capture_backbuffer_rgba(bb, bw, bh) && !bb.empty()) {
+            save_screenshot_rgba(bw, bh, bb.data());
+        } else {
+            show_toast("Screenshot capture unavailable", 2.5);
+        }
+    }
     render_overlay(1);
     maybe_dump_hw_frame();
     const FrameTiming timing(TimingPhase::Present);
@@ -3141,7 +3411,7 @@ void SdlHost::update_title() {
     int win_h = 544;
     SDL_GetWindowSize(window_, &win_w, &win_h);
     char buf[256];
-    const char *sim_tag = settings_.sim_speed_mode == 0 ? "1.0x Sim" : "Fast Sim";
+    const char *sim_tag = settings_.sim_speed_mode == 0 ? (is_turbo_active() ? "Turbo" : "1.0x Sim") : "Fast Sim";
     std::string gfx_tag;
     if (active_backend_ > 0) {
         gfx_tag = std::string(gpu_backend_tag(active_backend_)) + " " + std::to_string(settings_.internal_scale) + "x";

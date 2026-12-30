@@ -191,6 +191,14 @@ public:
         real_time_pacing_ = enabled;
         if (!enabled) pacing_started_ = false;
     }
+    void set_speed_multiplier(float multiplier) noexcept {
+        const float clamped = multiplier < 0.5f ? 0.5f : (multiplier > 8.0f ? 8.0f : multiplier);
+        if (clamped != speed_multiplier_) {
+            speed_multiplier_ = clamped;
+            pacing_started_ = false;
+        }
+    }
+    [[nodiscard]] float speed_multiplier() const noexcept { return speed_multiplier_; }
     using DisplayTickCallback = std::function<std::optional<std::chrono::steady_clock::time_point>()>;
     void set_display_tick_callback(DisplayTickCallback cb) {
         display_tick_cb_ = std::move(cb);
@@ -292,6 +300,7 @@ private:
     std::map<SceUID, std::unique_ptr<Thread>> threads_;
     std::uint64_t now_us_{};
     bool real_time_pacing_{false};
+    float speed_multiplier_{1.0f};
     bool pacing_started_{};
     std::chrono::steady_clock::time_point pacing_real_base_{};
     std::uint64_t pacing_virtual_base_{};

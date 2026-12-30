@@ -82,6 +82,10 @@ private:
     void update_title();
     void maybe_dump_frame(std::size_t non_black_pixels);
     void maybe_dump_hw_frame();
+    void save_screenshot_rgba(int w, int h, const std::uint32_t *rgba);
+    void update_focus_and_speed_state();
+    [[nodiscard]] bool is_turbo_active() const noexcept;
+    [[nodiscard]] float active_speed_multiplier() const noexcept;
     [[nodiscard]] std::string frame_dump_path() const;
     void install_gpu_sinks();
     [[nodiscard]] ControllerFamily resolved_prompt_family() const;
@@ -90,12 +94,17 @@ private:
     struct DisplaySettings {
         int resolution_index{1}; // 0:480x272, 1:960x544, 2:1280x720, 3:1440x816, 4:1920x1080, 5:2560x1440
         bool fullscreen{false};
+        int window_mode{0};    // 0:Windowed, 1:Borderless Fullscreen, 2:Exclusive Fullscreen
         int scaling_mode{0};   // 0:Aspect Fit, 1:Integer, 2:Stretch, 3:16:9 Fill (Crop)
         int texture_filter{4}; // 0:Nearest, 1:Linear, 2:FSR 1.0 Balanced, 3:FSR 1.0 Ultra Crisp, 4:FSR 1.0 + Quality AA
         int aa_mode{4};        // 0:Off, 1:FXAA Quality, 2:DLAA (Sharp), 3:MLAA (Morph), 4:SMAA 1x (Color Edge), 5:NFAA (Normal Filter)
         int frame_gen{1};      // 0:Off, 1:FSR 3 Motion FG, 2:Blend Smooth
         int framerate_mode{1}; // 0:30 FPS, 1:60 FPS, 2:120 FPS, 3:Unlocked
         int sim_speed_mode{0}; // 0:1.0x Normal (30 Hz), 1:Unlocked
+        int turbo_speed{0};    // 0:2x, 1:3x, 2:4x
+        int focus_loss_mode{1}; // 0:Keep Running, 1:Mute, 2:Pause, 3:Mute & Pause
+        bool swap_confirm{false}; // Swap Cross / Circle (JP <-> Western)
+        int quicksave_slot{0}; // 0..9
         bool vsync{true};
         bool show_fps_hud{true};
         int master_volume{100};
@@ -163,6 +172,10 @@ private:
 #endif
     bool settings_open_{false};
     bool eat_game_input_{false};
+    bool window_focused_{true};
+    bool turbo_held_{false};
+    bool turbo_toggled_{false};
+    bool pending_screenshot_{false};
     bool pending_gfx_apply_{false};
     bool pending_gfx_resize_{false};
     bool backend_initialized_{false};

@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import queue
+import re
 import shutil
 import signal
 import subprocess
@@ -14,7 +16,12 @@ import threading
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+import urllib.request
+import webbrowser
 import zipfile
+
+APP_VERSION = (1, 2, 1)
+MIN_RECOMMENDED_FREE_BYTES = 10 * 1024 * 1024 * 1024
 
 import build_linux as builder
 
@@ -159,6 +166,93 @@ def backup_saves_zip(exe_path: Path, destination: Path) -> int:
     return len(files)
 
 
+def restore_saves_zip(exe_path: Path, archive: Path, overwrite: bool = False) -> int:
+    psp_dir = (exe_path.parent / "game/ms0/PSP").resolve()
+    restored = 0
+    with zipfile.ZipFile(archive, "r") as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            rel = Path(info.filename)
+            if rel.is_absolute() or ".." in rel.parts or not rel.parts or rel.parts[0] not in {"SAVEDATA", "AUTOSAVE"}:
+                continue
+            dest = (psp_dir / rel).resolve()
+            if psp_dir not in dest.parents:
+                raise ValueError(f"Unsafe path in save backup: {info.filename}")
+            if dest.exists() and not overwrite:
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src, dest.open("wb") as out:
+                shutil.copyfileobj(src, out)
+            restored += 1
+    return restored
+
+
+def migrate_saves(src_exe: Path, dst_exe: Path, overwrite: bool = False) -> int:
+    src_psp = src_exe.parent / "game/ms0/PSP"
+    dst_psp = dst_exe.parent / "game/ms0/PSP"
+    copied = 0
+    for sub in ("SAVEDATA", "AUTOSAVE"):
+        root = src_psp / sub
+        if not root.is_dir():
+            continue
+        for item in sorted(root.rglob("*")):
+            if not item.is_file() or item.is_symlink():
+                continue
+            dest = dst_psp / item.relative_to(src_psp)
+            if dest.exists() and not overwrite:
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(item, dest)
+            copied += 1
+    return copied
+
+
+def create_desktop_shortcut(label: str, exe_path: Path, desktop_dir: Path | None = None) -> Path:
+    target_dir = desktop_dir or (Path.home() / "Desktop")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", label).strip("-") or exe_path.name
+    shortcut = target_dir / f"persona2-{slug}.desktop"
+    content = (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        f"Name=Persona 2 — {label}\n"
+        f'Exec="{exe_path}"\n'
+        f"Path={exe_path.parent}\n"
+        "Categories=Game;\n"
+        "Terminal=false\n"
+    )
+    shortcut.write_bytes(content.encode("utf-8"))
+    shortcut.chmod(0o755)
+    return shortcut
+
+
+def parse_latest_linux_release(payload: str) -> tuple[tuple[int, ...], str] | None:
+    try:
+        items = json.loads(payload)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(items, list):
+        return None
+    best: tuple[tuple[int, ...], str] | None = None
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        tag = str(entry.get("tag_name", ""))
+        m = re.match(r"^linux-v(\d+)\.(\d+)(?:\.(\d+))?$", tag)
+        if not m:
+            continue
+        ver = tuple(int(p or 0) for p in m.groups())
+        url = str(entry.get("html_url", "https://github.com/Saumayd/Persona2-PSP-Recomp/releases"))
+        if best is None or ver > best[0]:
+            best = (ver, url)
+    return best
+
+
+def is_newer_version(current: tuple[int, ...], candidate: tuple[int, ...]) -> bool:
+    return candidate > current
+
+
 def available(work: Path) -> dict[str, Path]:
     result = {}
     for profile, title in TITLES.items():
@@ -250,18 +344,22 @@ class App:
         self.bar.pack(fill="x", pady=4)
         self.status = self.label(main, "The first build can take a while. You can leave this window open.")
         self.status.configure(wraplength=700, justify="left")
+        self.update_url = ""
+        self.status.bind("<Button-1>", lambda _e: webbrowser.open(self.update_url) if self.update_url else None)
 
         self.label(main, "Your games", INK, 14, True).pack_configure(pady=(10, 4))
         row = tk.Frame(main, bg=BG)
         row.pack(fill="x")
-        self.library = ttk.Combobox(row, state="readonly", width=28)
+        self.library = ttk.Combobox(row, state="readonly", width=22)
         self.library.pack(side="left", fill="x", expand=True, padx=(0, 8))
         self.vtest_vk = self.button(row, "Test Vulkan", lambda: self.launch("P2_VULKAN"))
         self.vtest_vk.pack(side="left")
         self.vtest_sw = self.button(row, "Test SW", lambda: self.launch("P2_SW_GPU"))
         self.vtest_sw.pack(side="left", padx=(6, 0))
-        self.backup_btn = self.button(row, "Backup saves", self.backup_saves)
+        self.backup_btn = self.button(row, "Saves ▾", self.show_saves_menu)
         self.backup_btn.pack(side="left", padx=(6, 0))
+        self.shortcut_btn = self.button(row, "Shortcut", self.make_shortcut)
+        self.shortcut_btn.pack(side="left", padx=(6, 0))
         self.open = self.button(row, "Open folder", self.folder)
         self.open.pack(side="left", padx=(6, 0))
         self.play = self.button(row, "Play", self.launch, RED)
@@ -270,6 +368,8 @@ class App:
         self.refresh_patches()
         self.refresh()
         root.after(120, self.poll)
+        if not os.environ.get("P2_NO_UPDATE_CHECK"):
+            threading.Thread(target=self._check_updates, daemon=True).start()
 
     def _build_patch_list(self, parent):
         outer = tk.Frame(parent, bg=PANEL, bd=0, highlightthickness=0)
@@ -446,12 +546,24 @@ class App:
         self.library["values"] = list(self.games)
         self.library.set(next((k for k, v in self.games.items() if v == selected),
                               next(iter(self.games), "Build a game to add it here")))
-        for button in (self.play, self.open, self.backup_btn, self.vtest_vk, self.vtest_sw):
+        for button in (self.play, self.open, self.backup_btn, self.shortcut_btn, self.vtest_vk, self.vtest_sw):
             button.config(state="normal" if self.games and not self.proc else "disabled")
 
     def build(self):
         if self.proc or not self.path["iso"].get():
             return
+        try:
+            probe = self.work if self.work.exists() else Path.home()
+            free = shutil.disk_usage(probe).free
+            if free < MIN_RECOMMENDED_FREE_BYTES:
+                if not messagebox.askyesno(
+                    "Low disk space",
+                    f"Only {free / 1073741824:.1f} GB free at {probe}.\n"
+                    "Building a Persona 2 game typically needs ~10 GB.\n\nContinue anyway?",
+                ):
+                    return
+        except OSError:
+            pass
         missing = [x for x in ("cmake", "ninja", "glslangValidator", "c++") if not shutil.which(x)]
         selected = self.selected_patches()
         if ("french" in selected or "undub" in selected) and not shutil.which("xdelta3"):
@@ -492,7 +604,7 @@ class App:
             self.console.delete("1.0", "end")
         self.result = ""
         self.error = ""
-        for item in self.locked + [self.play, self.open, self.backup_btn, self.vtest_vk, self.vtest_sw]:
+        for item in self.locked + [self.play, self.open, self.backup_btn, self.shortcut_btn, self.vtest_vk, self.vtest_sw]:
             item.config(state="disabled")
         self.stop.config(state="normal")
         self.refresh_patches()
@@ -586,6 +698,91 @@ class App:
                 self.cancel()
             return
         self.root.destroy()
+
+    def _check_updates(self):
+        try:
+            req = urllib.request.Request(
+                "https://api.github.com/repos/Saumayd/Persona2-PSP-Recomp/releases?per_page=10",
+                headers={"Accept": "application/vnd.github+json", "User-Agent": "Persona2LinuxRecompiler/1.2.1"},
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                parsed = parse_latest_linux_release(resp.read(131072).decode("utf-8", errors="replace"))
+            if parsed and is_newer_version(APP_VERSION, parsed[0]):
+                ver_str = ".".join(str(p) for p in parsed[0])
+                url = parsed[1]
+                self.root.after(0, lambda: self._show_update_banner(ver_str, url))
+        except Exception:
+            pass
+
+    def _show_update_banner(self, ver_str: str, url: str):
+        if not self.root.winfo_exists():
+            return
+        self.update_url = url
+        self.status.config(text=f"Update available: linux-v{ver_str} (click here to open GitHub Releases)", fg="#ffcf7a", cursor="hand2")
+
+    def show_saves_menu(self):
+        exe = self.games.get(self.library.get())
+        if not exe:
+            return
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(label="Backup saves (ZIP)...", command=self.backup_saves)
+        menu.add_command(label="Restore saves (ZIP)...", command=self.restore_saves)
+        sub = tk.Menu(menu, tearoff=0)
+        others = [(k, v) for k, v in self.games.items() if v != exe]
+        if others:
+            for lbl, src_exe in others:
+                sub.add_command(label=lbl, command=lambda s=src_exe, d=exe: self._migrate_from(s, d))
+            menu.add_cascade(label="Migrate from another build", menu=sub)
+        else:
+            menu.add_command(label="Migrate from another build", state="disabled")
+        bx = self.backup_btn.winfo_rootx()
+        by = self.backup_btn.winfo_rooty() + self.backup_btn.winfo_height()
+        menu.tk_popup(bx, by)
+
+    def restore_saves(self):
+        exe = self.games.get(self.library.get())
+        if not exe:
+            return
+        src = filedialog.askopenfilename(title="Choose a Persona 2 save backup ZIP", filetypes=[("ZIP archives", "*.zip")])
+        if not src:
+            return
+        answer = messagebox.askyesnocancel(
+            "Restore saves",
+            "Overwrite existing save files if conflicts are found?\n\n"
+            "Yes = Overwrite existing\nNo = Restore missing files only",
+        )
+        if answer is None:
+            return
+        try:
+            count = restore_saves_zip(exe, Path(src), overwrite=bool(answer))
+            self.status.config(text=f"Restored {count} save file(s) from {Path(src).name}.")
+        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            messagebox.showerror("Restore failed", str(exc))
+
+    def _migrate_from(self, src_exe: Path, dst_exe: Path):
+        answer = messagebox.askyesnocancel(
+            "Migrate saves",
+            "Overwrite existing save files in the selected build?\n\n"
+            "Yes = Overwrite existing\nNo = Copy missing files only",
+        )
+        if answer is None:
+            return
+        try:
+            count = migrate_saves(src_exe, dst_exe, overwrite=bool(answer))
+            self.status.config(text=f"Migrated {count} save file(s).")
+        except OSError as exc:
+            messagebox.showerror("Migration failed", str(exc))
+
+    def make_shortcut(self):
+        label = self.library.get()
+        exe = self.games.get(label)
+        if not exe:
+            return
+        try:
+            path = create_desktop_shortcut(label, exe)
+            self.status.config(text=f"Created desktop shortcut: {path.name}")
+        except OSError as exc:
+            messagebox.showerror("Could not create shortcut", str(exc))
 
     def backup_saves(self):
         exe = self.games.get(self.library.get())

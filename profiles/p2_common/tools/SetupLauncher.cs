@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Net;
+using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -54,11 +56,15 @@ internal sealed class SetupLauncher : Form
     private readonly Label patchHint = new Label();
     private readonly FlowLayoutPanel choices = new FlowLayoutPanel();
     private readonly ProgressBar progress = new ProgressBar();
+    private static readonly Version CurrentVersion = new Version(1, 2, 1);
+    private const long MinRecommendedFreeBytes = 10L * 1024L * 1024L * 1024L;
     private readonly Button build = new Button();
     private readonly Button play = new Button();
     private readonly Button video = new Button();
-    private readonly Button backupBtn = new Button();
+    private readonly Button savesMenuBtn = new Button();
+    private readonly Button shortcutBtn = new Button();
     private readonly Button folder = new Button();
+    private string updateUrl = "";
     private readonly Font patchTitleFont;
     private readonly Font patchDetailFont;
     private string stage, firstError;
@@ -246,19 +252,21 @@ internal sealed class SetupLauncher : Form
         gameList.SelectedIndexChanged += delegate { UpdateGameButtons(); };
         form.Controls.Add(gameList);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, Padding = new Padding(0, 5, 0, 1) };
-        ConfigureButton(build, "Build game", 108, true);
-        ConfigureButton(play, "Play", 92, false);
-        ConfigureButton(backupBtn, "Backup saves", 112, false);
-        backupBtn.Click += delegate { BackupSaves(); };
-        ConfigureButton(folder, "Open folder", 108, false);
-        ConfigureButton(video, "Video test", 96, false);
+        ConfigureButton(build, "Build game", 100, true);
+        ConfigureButton(play, "Play", 72, false);
+        ConfigureButton(video, "Video test", 90, false);
+        ConfigureButton(savesMenuBtn, "Saves \u25BE", 84, false);
+        ConfigureButton(shortcutBtn, "Shortcut", 84, false);
+        ConfigureButton(folder, "Open folder", 102, false);
         video.Click += delegate {
             var options = new ContextMenuStrip();
-            options.Items.Add("Selected build • Neutral Vulkan", null, delegate { OpenBuild(true, "P2_VULKAN"); });
-            options.Items.Add("Selected build • Software rendering", null, delegate { OpenBuild(true, "P2_SW_GPU"); });
+            options.Items.Add("Selected build \u2022 Neutral Vulkan", null, delegate { OpenBuild(true, "P2_VULKAN"); });
+            options.Items.Add("Selected build \u2022 Software rendering", null, delegate { OpenBuild(true, "P2_SW_GPU"); });
             options.Show(video, 0, video.Height);
         };
-        actions.Controls.AddRange(new Control[] { build, play, video, backupBtn, folder });
+        savesMenuBtn.Click += delegate { ShowSavesMenu(); };
+        shortcutBtn.Click += delegate { CreateDesktopShortcut(); };
+        actions.Controls.AddRange(new Control[] { build, play, video, savesMenuBtn, shortcutBtn, folder });
         build.Click += StartBuild;
         play.Click += delegate { OpenBuild(true); };
         folder.Click += delegate {
@@ -273,6 +281,11 @@ internal sealed class SetupLauncher : Form
         status.Dock = DockStyle.Top;
         status.Height = 30;
         status.Text = "Choose a PSP ISO to get started.";
+        status.Click += delegate {
+            if (!string.IsNullOrEmpty(updateUrl))
+                try { Process.Start(new ProcessStartInfo(updateUrl) { UseShellExecute = true }); }
+                catch (Exception) { }
+        };
         form.Controls.Add(status);
         progress.Dock = DockStyle.Top;
         progress.Height = 8;
@@ -300,6 +313,10 @@ internal sealed class SetupLauncher : Form
             var timer = new System.Windows.Forms.Timer { Interval = 700 };
             timer.Tick += delegate { timer.Stop(); timer.Dispose(); Close(); };
             Shown += delegate { timer.Start(); };
+        }
+        else
+        {
+            Shown += delegate { CheckForUpdatesAsync(); };
         }
     }
 
@@ -551,6 +568,26 @@ internal sealed class SetupLauncher : Form
 
     private void StartBuild(object sender, EventArgs e)
     {
+        try
+        {
+            string root = Path.GetPathRoot(Work);
+            if (!string.IsNullOrEmpty(root))
+            {
+                var drive = new DriveInfo(root);
+                if (drive.AvailableFreeSpace < MinRecommendedFreeBytes)
+                {
+                    double gb = drive.AvailableFreeSpace / 1073741824.0;
+                    var answer = MessageBox.Show(
+                        this,
+                        string.Format("Only {0:N1} GB free on {1}. Building a Persona 2 game typically needs ~10 GB.\n\nContinue anyway?", gb, root),
+                        "Low disk space",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning);
+                    if (answer != DialogResult.Yes) return;
+                }
+            }
+        }
+        catch (Exception) { }
         var selected = new List<string>();
         foreach (PatchOption option in patches)
             if (option.Compatible && option.Check.Checked) selected.Add(option.Key);
@@ -774,7 +811,7 @@ internal sealed class SetupLauncher : Form
         bool idle = worker == null;
         bool hasGame = SelectedGame() != null;
         gameList.Enabled = idle && gameList.Items.Count > 0;
-        play.Enabled = video.Enabled = backupBtn.Enabled = idle && hasGame;
+        play.Enabled = video.Enabled = savesMenuBtn.Enabled = shortcutBtn.Enabled = idle && hasGame;
         folder.Enabled = !idle || hasGame;
     }
 
@@ -847,6 +884,163 @@ internal sealed class SetupLauncher : Form
             status.Text = "Diagnostics copied to clipboard (personal paths redacted).";
         }
         catch (Exception exc) { status.Text = "Could not copy diagnostics: " + exc.Message; }
+    }
+
+    private void ShowSavesMenu()
+    {
+        string targetExe = SelectedGame();
+        if (targetExe == null) { status.Text = "Build a game first to manage saves."; return; }
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("Backup saves to folder...", null, delegate { BackupSaves(); });
+        menu.Items.Add("Restore saves from folder...", null, delegate { RestoreSavesFromFolder(); });
+        var migrateItem = new ToolStripMenuItem("Migrate saves from another build");
+        var allGames = ListInstalledGames();
+        int added = 0;
+        foreach (InstalledGame g in allGames)
+        {
+            if (string.Equals(g.ExePath, Path.GetFullPath(targetExe), StringComparison.OrdinalIgnoreCase)) continue;
+            InstalledGame src = g;
+            migrateItem.DropDownItems.Add(src.Label, null, delegate { MigrateSavesFrom(src.ExePath, targetExe); });
+            added++;
+        }
+        if (added == 0) migrateItem.Enabled = false;
+        menu.Items.Add(migrateItem);
+        menu.Show(savesMenuBtn, 0, savesMenuBtn.Height);
+    }
+
+    private static int CopySaveTree(string sourceDir, string targetDir, bool overwrite)
+    {
+        int copied = 0;
+        Directory.CreateDirectory(targetDir);
+        foreach (string file in Directory.GetFiles(sourceDir))
+        {
+            string dest = Path.Combine(targetDir, Path.GetFileName(file));
+            if (overwrite || !File.Exists(dest))
+            {
+                File.Copy(file, dest, overwrite);
+                copied++;
+            }
+        }
+        foreach (string dir in Directory.GetDirectories(sourceDir))
+            copied += CopySaveTree(dir, Path.Combine(targetDir, Path.GetFileName(dir)), overwrite);
+        return copied;
+    }
+
+    private void MigrateSavesFrom(string srcExe, string dstExe)
+    {
+        string srcPsp = Path.Combine(Path.GetDirectoryName(srcExe), "game", "ms0", "PSP");
+        string dstPsp = Path.Combine(Path.GetDirectoryName(dstExe), "game", "ms0", "PSP");
+        if (!Directory.Exists(Path.Combine(srcPsp, "SAVEDATA")) && !Directory.Exists(Path.Combine(srcPsp, "AUTOSAVE")))
+        {
+            status.Text = "No SAVEDATA or AUTOSAVE found in the source build.";
+            return;
+        }
+        var res = MessageBox.Show(this,
+            "Overwrite matching save files if they already exist in the selected build?\n\nYes = Overwrite existing\nNo = Copy only missing slots\nCancel = Abort",
+            "Migrate saves", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+        if (res == DialogResult.Cancel) return;
+        bool overwrite = res == DialogResult.Yes;
+        int total = 0;
+        try
+        {
+            foreach (string sub in new[] { "SAVEDATA", "AUTOSAVE" })
+            {
+                string s = Path.Combine(srcPsp, sub);
+                if (Directory.Exists(s)) total += CopySaveTree(s, Path.Combine(dstPsp, sub), overwrite);
+            }
+            status.Text = "Migrated " + total + " save file(s).";
+        }
+        catch (Exception exc) { status.Text = "Migration failed: " + exc.Message; }
+    }
+
+    private void RestoreSavesFromFolder()
+    {
+        string exe = SelectedGame();
+        if (exe == null) { status.Text = "Build a game first before restoring saves."; return; }
+        using (var dialog = new FolderBrowserDialog { Description = "Choose a Persona2-Saves backup folder containing SAVEDATA or AUTOSAVE.", ShowNewFolderButton = false })
+        {
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            string srcBase = dialog.SelectedPath;
+            string dstPsp = Path.Combine(Path.GetDirectoryName(exe), "game", "ms0", "PSP");
+            string srcSave = Path.Combine(srcBase, "SAVEDATA");
+            string srcAuto = Path.Combine(srcBase, "AUTOSAVE");
+            if (!Directory.Exists(srcSave) && !Directory.Exists(srcAuto))
+            {
+                status.Text = "Selected folder does not contain SAVEDATA or AUTOSAVE.";
+                return;
+            }
+            var res = MessageBox.Show(this,
+                "Overwrite existing save files if conflicts are found?\n\nYes = Overwrite existing\nNo = Keep existing (restore missing only)\nCancel = Abort",
+                "Restore saves", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+            if (res == DialogResult.Cancel) return;
+            bool overwrite = res == DialogResult.Yes;
+            int count = 0;
+            try
+            {
+                if (Directory.Exists(srcSave)) count += CopySaveTree(srcSave, Path.Combine(dstPsp, "SAVEDATA"), overwrite);
+                if (Directory.Exists(srcAuto)) count += CopySaveTree(srcAuto, Path.Combine(dstPsp, "AUTOSAVE"), overwrite);
+                status.Text = "Restored " + count + " save file(s).";
+            }
+            catch (Exception exc) { status.Text = "Restore failed: " + exc.Message; }
+        }
+    }
+
+    private void CreateDesktopShortcut()
+    {
+        string exe = SelectedGame();
+        if (exe == null) { status.Text = "Build a game first to create a shortcut."; return; }
+        var item = gameList.SelectedItem as InstalledGame;
+        string rawName = item != null ? item.Label : Path.GetFileNameWithoutExtension(exe);
+        string safeName = Regex.Replace(rawName.Replace("\u2022", "-"), @"[\\/:*?""<>|]", "").Trim();
+        if (string.IsNullOrEmpty(safeName)) safeName = "Persona 2";
+        string lnkPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Persona 2 - " + safeName + ".lnk");
+        try
+        {
+            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null) { status.Text = "Windows Script Host unavailable."; return; }
+            object shell = Activator.CreateInstance(shellType);
+            object shortcut = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
+            Type scType = shortcut.GetType();
+            scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, shortcut, new object[] { exe });
+            scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, shortcut, new object[] { Path.GetDirectoryName(exe) });
+            scType.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { "Launch Persona 2 (" + safeName + ")" });
+            scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
+            status.Text = "Desktop shortcut created: " + Path.GetFileName(lnkPath);
+        }
+        catch (Exception exc) { status.Text = "Shortcut failed: " + exc.Message; }
+    }
+
+    private void CheckForUpdatesAsync()
+    {
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            try
+            {
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                var req = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/Saumayd/Persona2-PSP-Recomp/releases/latest");
+                req.UserAgent = "Persona2Recompiler/" + CurrentVersion;
+                req.Accept = "application/vnd.github+json";
+                req.Timeout = 6000;
+                req.ReadWriteTimeout = 6000;
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    string json = sr.ReadToEnd();
+                    Match m = Regex.Match(json, @"""tag_name""\s*:\s*""v?(\d+\.\d+(?:\.\d+)?)""");
+                    if (!m.Success) return;
+                    Version latest = new Version(m.Groups[1].Value);
+                    if (latest.CompareTo(CurrentVersion) <= 0 || IsDisposed) return;
+                    BeginInvoke(new Action(delegate
+                    {
+                        updateUrl = "https://github.com/Saumayd/Persona2-PSP-Recomp/releases/latest";
+                        status.Cursor = Cursors.Hand;
+                        status.ForeColor = Accent;
+                        status.Text = "Update available: v" + latest + " (click here to open GitHub Releases)";
+                    }));
+                }
+            }
+            catch (Exception) { }
+        });
     }
 
     private void BackupSaves()
