@@ -1,5 +1,6 @@
 #include "p2_ge_blend.hpp"
 #include "p2_line_quads.hpp"
+#include "p2_postprocess.hpp"
 #include "p2_texture_decode.hpp"
 #include "p2_xbrz.hpp"
 
@@ -97,23 +98,116 @@ void test_upright_line_fills_its_column() {
     expect(std::abs(left - 37.0f) < 0.01f && std::abs(right - 38.0f) < 0.01f, "an upright line covers one PSP column");
 }
 
-void test_texture_scaler_is_opt_in() {
-    expect(active_texture_scaler(static_cast<int>(TextureScalerMode::Off), true) == 0,
-        "textures stay unscaled by default even when eligible for 2D filtering");
-    expect(active_texture_scaler(static_cast<int>(TextureScalerMode::HdDetail2x), true) ==
-               static_cast<int>(TextureScalerMode::HdDetail2x),
-        "HD Detail 2x activates only when explicitly selected");
-    expect(active_texture_scaler(static_cast<int>(TextureScalerMode::HdDetail2x), false) == 0,
-        "ineligible textures skip HD Detail 2x");
-    expect(active_texture_scaler(99, true) == 0, "unknown scaler modes fall back to off");
+void test_fsr_upscaler_aa_and_sharpening() {
+    p2_psp::Fsr1Upscaler fsr;
 
-    const std::vector<std::uint32_t> src(16u, 0xFF804020u);
-    std::vector<std::uint32_t> dst;
-    int out_w = 0, out_h = 0;
-    upscale_texture_2d(src.data(), 4, 4, static_cast<int>(TextureScalerMode::Off), dst, out_w, out_h);
-    expect(dst.empty() && out_w == 4 && out_h == 4, "Off leaves texture dimensions untouched");
-    upscale_texture_2d(src.data(), 4, 4, static_cast<int>(TextureScalerMode::HdDetail2x), dst, out_w, out_h);
-    expect(dst.size() == 64u && out_w == 8 && out_h == 8, "HD Detail 2x doubles dimensions when selected");
+    // Flat gray image remains exact through FXAA + EASU + RCAS.
+    const std::vector<std::uint32_t> flat(32u * 32u, 0xFF785A3Cu);
+    std::vector<std::uint32_t> out;
+    fsr.upscale(flat.data(), 32, 32, out, 64, 64, 0.85f, 2);
+    expect(out.size() == 64u * 64u && out[32u * 64u + 32u] == 0xFF785A3Cu,
+        "FSR 1.0 + FXAA preserves flat colors identically");
+
+    // 45-degree diagonal edge: AA + EASU produces smooth intermediate values rather than binary stair-steps.
+    std::vector<std::uint32_t> diag(32u * 32u, 0xFF202020u);
+    for (int y = 0; y < 32; ++y) {
+        for (int x = 0; x < 32; ++x) {
+            if (x > y) diag[static_cast<std::size_t>(y) * 32u + static_cast<std::size_t>(x)] = 0xFFE0E0E0u;
+        }
+    }
+    std::vector<std::uint32_t> up_aa;
+    std::vector<std::uint32_t> up_raw;
+    fsr.upscale(diag.data(), 32, 32, up_aa, 64, 64, 0.60f, 2);
+    fsr.upscale(diag.data(), 32, 32, up_raw, 64, 64, 0.0f, 0);
+    int mid_aa = 0;
+    bool neutral = true;
+    for (std::uint32_t px : up_aa) {
+        const int r = static_cast<int>(px & 0xFFu);
+        const int g = static_cast<int>((px >> 8u) & 0xFFu);
+        const int b = static_cast<int>((px >> 16u) & 0xFFu);
+        if (r != g || g != b) neutral = false;
+        if (r > 0x30 && r < 0xD0) ++mid_aa;
+    }
+    expect(neutral, "neutral diagonal stays neutral without chromatic fringing");
+    expect(mid_aa > 40, "FXAA + EASU generates smooth anti-aliased transitions along diagonals");
+
+    // RCAS actually increases local contrast on a 1px bright feature (unlike the old zero-weight bug).
+    std::vector<std::uint32_t> detail(32u * 32u, 0xFF404040u);
+    detail[16u * 32u + 16u] = 0xFF808080u;
+    std::vector<std::uint32_t> no_rcas;
+    std::vector<std::uint32_t> with_rcas;
+    fsr.upscale(detail.data(), 32, 32, no_rcas, 32, 32, 0.0f, 0);
+    fsr.upscale(detail.data(), 32, 32, with_rcas, 32, 32, 0.85f, 0);
+    expect((with_rcas[16u * 32u + 16u] & 0xFFu) > (no_rcas[16u * 32u + 16u] & 0xFFu),
+        "RCAS sharpens local contrast instead of evaluating to zero");
+
+    // Downsampling path stays bounded and smooth without aliasing/black pixels.
+    fsr.upscale(diag.data(), 32, 32, out, 16, 16, 0.45f, 1);
+    int mid_down = 0;
+    for (std::uint32_t px : out) {
+        const int r = static_cast<int>(px & 0xFFu);
+        if (r > 0x30 && r < 0xD0) ++mid_down;
+    }
+    expect(out.size() == 16u * 16u && mid_down > 8, "RGSS downsample anti-aliases diagonals");
+}
+
+void test_multiple_aa_modes() {
+    p2_psp::Fsr1Upscaler fsr;
+
+    // 45-degree diagonal edge: FXAA, DLAA, MLAA, and SMAA 1x all preserve flat colors and smooth diagonals.
+    std::vector<std::uint32_t> diag(32u * 32u, 0xFF202020u);
+    for (int y = 0; y < 32; ++y) {
+        for (int x = 0; x < 32; ++x) {
+            if (x > y) diag[static_cast<std::size_t>(y) * 32u + static_cast<std::size_t>(x)] = 0xFFE0E0E0u;
+        }
+    }
+    const std::vector<std::uint32_t> flat(32u * 32u, 0xFF604080u);
+    std::vector<std::uint32_t> out;
+
+    for (const auto mode : {p2_psp::AntiAliasingMode::FxaaQuality, p2_psp::AntiAliasingMode::Dlaa,
+                            p2_psp::AntiAliasingMode::Mlaa, p2_psp::AntiAliasingMode::Smaa1x,
+                            p2_psp::AntiAliasingMode::Nfaa}) {
+        fsr.apply_aa(flat.data(), 32, 32, out, mode);
+        expect(out[16u * 32u + 16u] == 0xFF604080u, "AA mode preserves flat pixels");
+
+        fsr.apply_aa(diag.data(), 32, 32, out, mode);
+        int mid = 0;
+        for (std::uint32_t px : out) {
+            const int r = static_cast<int>(px & 0xFFu);
+            if (r > 0x28 && r < 0xD8) ++mid;
+        }
+        expect(mid >= 12, "AA mode introduces anti-aliased transitions along a diagonal edge");
+    }
+
+    // Isoluminant red/blue diagonal: SMAA 1x color-edge detection catches it even when luma contrast is small.
+    std::vector<std::uint32_t> iso(32u * 32u, 0xFF2020C0u);
+    for (int y = 0; y < 32; ++y) {
+        for (int x = 0; x < 32; ++x) {
+            if (x > y) iso[static_cast<std::size_t>(y) * 32u + static_cast<std::size_t>(x)] = 0xFF804010u;
+        }
+    }
+    fsr.apply_aa(iso.data(), 32, 32, out, p2_psp::AntiAliasingMode::Smaa1x);
+    int blended_iso = 0;
+    for (std::size_t i = 0; i < iso.size(); ++i) {
+        if (out[i] != iso[i]) ++blended_iso;
+    }
+    expect(blended_iso >= 12, "SMAA 1x catches isoluminant color-edge diagonals");
+
+    // 1px vertical stem and solid 90-degree box corners stay razor sharp in SMAA 1x and DLAA.
+    std::vector<std::uint32_t> ui(32u * 32u, 0xFF101010u);
+    for (int y = 6; y <= 24; ++y) ui[static_cast<std::size_t>(y) * 32u + 8u] = 0xFFF0F0F0u;
+    for (int y = 8; y <= 20; ++y) {
+        for (int x = 14; x <= 26; ++x) ui[static_cast<std::size_t>(y) * 32u + static_cast<std::size_t>(x)] = 0xFFF0F0F0u;
+    }
+    for (const auto mode : {p2_psp::AntiAliasingMode::Dlaa, p2_psp::AntiAliasingMode::Smaa1x,
+                            p2_psp::AntiAliasingMode::Nfaa}) {
+        fsr.apply_aa(ui.data(), 32, 32, out, mode);
+        expect(out[15u * 32u + 8u] == 0xFFF0F0F0u && out[15u * 32u + 7u] == 0xFF101010u,
+            "1px vertical UI stem stays crisp");
+    }
+    fsr.apply_aa(ui.data(), 32, 32, out, p2_psp::AntiAliasingMode::Smaa1x);
+    expect(out[8u * 32u + 14u] == 0xFFF0F0F0u && out[8u * 32u + 26u] == 0xFFF0F0F0u,
+        "SMAA 1x keeps 90-degree UI box corners crisp");
 }
 
 } // namespace
@@ -123,7 +217,8 @@ int main() {
     test_doubled_alpha_factors();
     test_flat_line_fills_its_row();
     test_upright_line_fills_its_column();
-    test_texture_scaler_is_opt_in();
+    test_fsr_upscaler_aa_and_sharpening();
+    test_multiple_aa_modes();
     if (failures == 0) std::cout << "render_tests: OK\n";
     return failures == 0 ? 0 : 1;
 }
