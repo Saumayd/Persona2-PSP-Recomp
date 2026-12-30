@@ -128,6 +128,7 @@ class ModInstallerTests(unittest.TestCase):
                                             "--iso", str(disc), "--climax-theatre"]), 1)
         self.assertEqual(disc.read_bytes(), b"original")
 
+    @unittest.skipUnless(os.name == "nt", "Windows root certificate retry is Windows-only")
     def test_urlopen_ignores_empty_ca_bundle_and_retries_windows_roots(self):
         empty_cert = self.root / "cert.pem"
         empty_cert.write_bytes(b"")
