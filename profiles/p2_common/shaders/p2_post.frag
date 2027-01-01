@@ -187,16 +187,16 @@ vec4 smooth_flow(vec2 uv) {
     return vec4(encode_mv(smooth_mv, max_mv), clamp(smooth_conf, 0.0, 1.0), center_raw.w);
 }
 
-// Sparse global frame difference detects camera cuts, battle flashes, and menu transitions (zero readback).
+// Sparse 4x3 global frame difference detects camera cuts, battle flashes, and menu transitions cheaply.
 bool is_scene_cut() {
     float diff_sum = 0.0;
-    for (int gy = 0; gy < 4; ++gy) {
-        for (int gx = 0; gx < 6; ++gx) {
-            vec2 guv = vec2((float(gx) + 0.5) / 6.0, (float(gy) + 0.5) / 4.0);
+    for (int gy = 0; gy < 3; ++gy) {
+        for (int gx = 0; gx < 4; ++gx) {
+            vec2 guv = vec2((float(gx) + 0.5) / 4.0, (float(gy) + 0.5) / 3.0);
             diff_sum += abs(luma(sample_src(guv)) - luma(sample_prev(guv)));
         }
     }
-    return (diff_sum * (1.0 / 24.0)) > 0.24;
+    return (diff_sum * (1.0 / 12.0)) > 0.24;
 }
 
 // pass_mode == 3: FSR 3.1-style disocclusion-aware bidirectional synthesis + UI safety + scene-cut gating.
@@ -364,7 +364,20 @@ vec3 apply_dlaa(vec2 uv, vec2 rcp) {
     vec3 nbrH = ((lW > lE) == hBright) ? cW : cE;
     float blend = min(0.5, max(wV, wH));
     vec3 nbr = (nbrV * wV + nbrH * wH) / wSum;
-    return mix(cM, nbr, blend);
+    vec3 res = mix(cM, nbr, blend);
+    // Diagonal high-frequency refinement smooths 45-degree 3D contours and hair/jacket outlines.
+    vec3 cNW = sample_src(uv + vec2(-rcp.x, -rcp.y));
+    vec3 cNE = sample_src(uv + vec2( rcp.x, -rcp.y));
+    vec3 cSW = sample_src(uv + vec2(-rcp.x,  rcp.y));
+    vec3 cSE = sample_src(uv + vec2( rcp.x,  rcp.y));
+    float d1 = abs(luma(cNW) - luma(cSE));
+    float d2 = abs(luma(cNE) - luma(cSW));
+    if (!symHSpike && !symVSpike && max(d1, d2) > 0.14) {
+        vec3 dAvg = (d1 < d2) ? 0.5 * (cNW + cSE) : 0.5 * (cNE + cSW);
+        float dAmt = clamp(abs(d1 - d2) * 1.15, 0.0, 0.22);
+        res = mix(res, dAvg, dAmt);
+    }
+    return res;
 }
 
 float morph_diff(vec3 a, vec3 b, bool smaa) {
@@ -479,12 +492,106 @@ vec3 apply_nfaa(vec2 uv, vec2 rcp) {
     float strength = clamp((gradLen - 0.24) * 1.4, 0.0, 1.0) * clamp(diag * 2.5, 0.0, 1.0);
     if (strength <= 1e-4) return cM;
     vec2 t = vec2(-n.y, n.x);
-    vec2 stepUv = rcp * 0.65;
-    vec3 avg = (sample_src(uv + t * stepUv) +
-                sample_src(uv - t * stepUv) +
-                sample_src(uv + (n * 0.5 + t * 0.5) * stepUv) +
-                sample_src(uv + (n * 0.5 - t * 0.5) * stepUv)) * 0.25;
-    return mix(cM, avg, 0.72 * strength);
+    vec2 stepInner = rcp * 0.45;
+    vec2 stepOuter = rcp * 0.85;
+    vec3 avg = (sample_src(uv + t * stepInner) +
+                sample_src(uv - t * stepInner) +
+                sample_src(uv + t * stepOuter) +
+                sample_src(uv - t * stepOuter) +
+                sample_src(uv + (n * 0.4 + t * 0.5) * stepOuter) +
+                sample_src(uv + (n * 0.4 - t * 0.5) * stepOuter)) * (1.0 / 6.0);
+    return mix(cM, avg, 0.78 * strength);
+}
+
+// Conservative Morphological AA (CMAA 2.0): L/Z-shape corner smoothing preserving thin UI/text stems.
+vec3 apply_cmaa2(vec2 uv, vec2 rcp) {
+    vec3 cM = sample_src(uv);
+    vec3 cN = sample_src(uv + vec2(0.0, -rcp.y));
+    vec3 cS = sample_src(uv + vec2(0.0,  rcp.y));
+    vec3 cW = sample_src(uv + vec2(-rcp.x, 0.0));
+    vec3 cE = sample_src(uv + vec2( rcp.x, 0.0));
+    float dN = color_delta_max(cM, cN);
+    float dS = color_delta_max(cM, cS);
+    float dW = color_delta_max(cM, cW);
+    float dE = color_delta_max(cM, cE);
+    const float thr = 0.05;
+    bool eN = dN > thr, eS = dS > thr, eW = dW > thr, eE = dE > thr;
+    int cnt = int(eN) + int(eS) + int(eW) + int(eE);
+    if (cnt == 0 || cnt == 4) return cM;
+
+    // Symmetric L-corner and Z-shape blending with local contrast gating.
+    float wN = 0.0, wS = 0.0, wW = 0.0, wE = 0.0;
+    bool hPair = (eN != eS);
+    bool vPair = (eW != eE);
+    if (hPair && vPair) {
+        // True L-corner (staircase step): blend strongly into the orthogonal edge neighbors.
+        vec3 cN2 = sample_src(uv + vec2(0.0, -2.0 * rcp.y));
+        vec3 cS2 = sample_src(uv + vec2(0.0,  2.0 * rcp.y));
+        vec3 cW2 = sample_src(uv + vec2(-2.0 * rcp.x, 0.0));
+        vec3 cE2 = sample_src(uv + vec2( 2.0 * rcp.x, 0.0));
+        bool longN = color_delta_max(cM, cN2) > thr;
+        bool longS = color_delta_max(cM, cS2) > thr;
+        bool longW = color_delta_max(cM, cW2) > thr;
+        bool longE = color_delta_max(cM, cE2) > thr;
+        if (eN && (longW || longE)) wN = max(wN, 0.30);
+        if (eS && (longW || longE)) wS = max(wS, 0.30);
+        if (eW && (longN || longS)) wW = max(wW, 0.30);
+        if (eE && (longN || longS)) wE = max(wE, 0.30);
+        if (wN + wS + wW + wE <= 1e-4) {
+            if (eN) wN = 0.22;
+            if (eS) wS = 0.22;
+            if (eW) wW = 0.22;
+            if (eE) wE = 0.22;
+        }
+    } else if (cnt == 1) {
+        // Single-side edge (potential Z-run midpoint): check diagonal continuation.
+        vec3 cNW = sample_src(uv + vec2(-rcp.x, -rcp.y));
+        vec3 cNE = sample_src(uv + vec2( rcp.x, -rcp.y));
+        vec3 cSW = sample_src(uv + vec2(-rcp.x,  rcp.y));
+        vec3 cSE = sample_src(uv + vec2( rcp.x,  rcp.y));
+        if (eN && (color_delta_max(cW, cNW) < thr || color_delta_max(cE, cNE) < thr)) wN = 0.16;
+        if (eS && (color_delta_max(cW, cSW) < thr || color_delta_max(cE, cSE) < thr)) wS = 0.16;
+        if (eW && (color_delta_max(cN, cNW) < thr || color_delta_max(cS, cSW) < thr)) wW = 0.16;
+        if (eE && (color_delta_max(cN, cNE) < thr || color_delta_max(cS, cSE) < thr)) wE = 0.16;
+    }
+    float wSum = wN + wS + wW + wE;
+    if (wSum <= 1e-4) return cM;
+    float sc = (wSum > 0.50) ? (0.50 / wSum) : 1.0;
+    return cM * (1.0 - wSum * sc) + cN * (wN * sc) + cS * (wS * sc) + cW * (wW * sc) + cE * (wE * sc);
+}
+
+// pass_mode == 7: Second refinement pass for SMAA 2x Ultra (smooths residual staircase steps along tangent).
+vec3 apply_smaa_refine(vec2 uv, vec2 rcp) {
+    vec3 cM = sample_src(uv);
+    float lNW = luma(sample_src(uv + vec2(-rcp.x, -rcp.y)));
+    float lN  = luma(sample_src(uv + vec2(0.0,    -rcp.y)));
+    float lNE = luma(sample_src(uv + vec2( rcp.x, -rcp.y)));
+    float lW  = luma(sample_src(uv + vec2(-rcp.x,  0.0)));
+    float lM  = luma(cM);
+    float lE  = luma(sample_src(uv + vec2( rcp.x,  0.0)));
+    float lSW = luma(sample_src(uv + vec2(-rcp.x,  rcp.y)));
+    float lS  = luma(sample_src(uv + vec2(0.0,     rcp.y)));
+    float lSE = luma(sample_src(uv + vec2( rcp.x,  rcp.y)));
+    float gx = (lNE + 2.0 * lE + lSE) - (lNW + 2.0 * lW + lSW);
+    float gy = (lSW + 2.0 * lS + lSE) - (lNW + 2.0 * lN + lNE);
+    float gLen = sqrt(gx * gx + gy * gy);
+    if (gLen < 0.16) return cM;
+    vec2 n = vec2(gx, gy) / gLen;
+    float diag = abs(n.x) * abs(n.y);
+    // Leave clean axis-aligned H/V text stems untouched; polish only diagonal staircases.
+    if (diag < 0.08) return cM;
+    vec2 t = vec2(-n.y, n.x);
+    vec3 p1 = sample_src(uv + t * rcp * 0.75);
+    vec3 p2 = sample_src(uv - t * rcp * 0.75);
+    vec3 p3 = sample_src(uv + t * rcp * 1.45);
+    vec3 p4 = sample_src(uv - t * rcp * 1.45);
+    vec3 smooth_t = (p1 + p2) * 0.35 + (p3 + p4) * 0.15;
+    float amt = clamp((gLen - 0.16) * 1.2, 0.0, 1.0) * clamp(diag * 3.0, 0.0, 1.0) * 0.62;
+    float mnL = min(lM, min(min(lN, lS), min(lW, lE)));
+    float mxL = max(lM, max(max(lN, lS), max(lW, lE)));
+    vec3 mixed = mix(cM, smooth_t, amt);
+    return clamp(mixed, vec3(min(cM.r, mnL), min(cM.g, mnL), min(cM.b, mnL)),
+                 vec3(max(cM.r, mxL), max(cM.g, mxL), max(cM.b, mxL)));
 }
 
 void easu_set(inout vec2 dir, inout float len, float w, float la, float lb, float lc, float ld, float le) {
@@ -605,7 +712,7 @@ vec3 apply_rcas(vec2 uv, vec2 rcp, float sharp) {
     vec3 hitMax = (1.0 - mx) / max(4.0 * (1.0 - mn), vec3(1e-5));
     vec3 limitRGB = min(hitMin, hitMax);
     float safeLobe = min(limitRGB.r, min(limitRGB.g, limitRGB.b));
-    float peak = mix(0.06, 0.1875, clamp(sharp, 0.0, 1.0));
+    float peak = mix(0.015, 0.1875, clamp(sharp, 0.0, 1.0));
     float lobe = -min(max(safeLobe, 0.0), peak);
     float rcpL = 1.0 / (1.0 + 4.0 * lobe);
     return clamp((e + lobe * (n + s + w + ea)) * rcpL, 0.0, 1.0);
@@ -634,6 +741,12 @@ void main() {
         return;
     }
 
+    if (pass_mode == 7) {
+        float ref_stride = clamp(aa_info.x * 0.45, 1.0, 1.8);
+        out_target = vec4(apply_smaa_refine(in_uv, rcp * ref_stride), 1.0);
+        return;
+    }
+
     if (pass_mode == 0) {
         int aa_mode = int(round(fsr_info.y));
         // Scale AA sampling stride at 3x/4x internal resolution so blocky PSP 2D staircases
@@ -646,10 +759,12 @@ void main() {
             out_target = vec4(apply_dlaa(in_uv, aa_rcp), 1.0);
         } else if (aa_mode == 3) {
             out_target = vec4(apply_morph_aa(in_uv, aa_rcp, false), 1.0);
-        } else if (aa_mode == 4) {
+        } else if (aa_mode == 4 || aa_mode == 7) {
             out_target = vec4(apply_morph_aa(in_uv, aa_rcp, true), 1.0);
         } else if (aa_mode == 5) {
             out_target = vec4(apply_nfaa(in_uv, aa_rcp), 1.0);
+        } else if (aa_mode == 6) {
+            out_target = vec4(apply_cmaa2(in_uv, aa_rcp), 1.0);
         } else {
             float fxaa_stride = clamp(aa_info.x * 0.375, 1.0, 1.5);
             float rel_thresh = (filt == 4) ? 0.0625 : 0.095;
@@ -678,7 +793,7 @@ void main() {
 
     // pass_mode == 2: final RCAS (gentler when AA is active so RCAS doesn't undo edge smoothing) + color presets.
     vec3 col;
-    float rcas_sharp = (aa_info.y > 0.5) ? (fsr_info.w * 0.45) : fsr_info.w;
+    float rcas_sharp = (aa_info.y > 0.5) ? (fsr_info.w * 0.25) : fsr_info.w;
     if (filt == 0) {
         vec2 snap = (floor(in_uv * src_info.zw) + 0.5) * rcp;
         col = sample_src(snap);

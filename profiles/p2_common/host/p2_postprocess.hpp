@@ -35,6 +35,8 @@ enum class AntiAliasingMode : int {
     Mlaa = 3,
     Smaa1x = 4,
     Nfaa = 5,
+    Cmaa2 = 6,
+    SmaaUltra = 7,
 };
 
 /// Multi-threaded AMD FidelityFX Super Resolution 1.0 (EASU + RCAS) software upscaler

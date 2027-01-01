@@ -9,6 +9,15 @@
 #include <cstdlib>
 #include <iostream>
 #include <thread>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace p2_psp {
 namespace {
@@ -89,6 +98,42 @@ const char *wait_name(WaitType type) {
     }
     return "?";
 }
+
+#if defined(_WIN32)
+void precise_sleep_until(std::chrono::steady_clock::time_point target) noexcept {
+    using Clock = std::chrono::steady_clock;
+    // Per-thread high-resolution waitable timer (~0.5 ms accuracy on Win10 1803+) avoids Windows' 15.6 ms default tick.
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+    static thread_local HANDLE timer = CreateWaitableTimerExW(
+        nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    static thread_local bool tried_fallback = false;
+    if (timer == nullptr && !tried_fallback) {
+        tried_fallback = true;
+        timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    }
+
+    for (;;) {
+        const auto now = Clock::now();
+        if (now >= target) return;
+        const auto rem_us = std::chrono::duration_cast<std::chrono::microseconds>(target - now).count();
+        if (rem_us > 600 && timer != nullptr) {
+            LARGE_INTEGER due{};
+            // Relative due time in negative 100-ns units, stopping 350 us early for tight final spin.
+            due.QuadPart = -static_cast<LONGLONG>((rem_us - 350) * 10);
+            if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+                WaitForSingleObject(timer, 200);
+                continue;
+            }
+        } else if (rem_us > 2000) {
+            std::this_thread::sleep_for(std::chrono::microseconds(rem_us - 1500));
+            continue;
+        }
+        std::this_thread::yield();
+    }
+}
+#endif
 
 } // namespace
 
@@ -505,12 +550,16 @@ bool Kernel::pace_to_real_time() {
             if (cur_after >= wake) break;
             const Clock::time_point target = (disp_next && *disp_next < wake) ? *disp_next : wake;
             if (target > cur_after) {
+#if defined(_WIN32)
+                precise_sleep_until(target);
+#else
                 const auto rem = target - cur_after;
                 if (rem > std::chrono::milliseconds(2)) {
-                    std::this_thread::sleep_for(rem - std::chrono::microseconds(1800));
+                    std::this_thread::sleep_for(rem - std::chrono::microseconds(1200));
                 } else {
                     std::this_thread::yield();
                 }
+#endif
             }
         }
     } else {

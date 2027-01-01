@@ -451,18 +451,18 @@ float4 smooth_flow(float2 uv) {
     return float4(encode_mv(smooth_mv, max_mv), saturate(smooth_conf), center_raw.w);
 }
 
-// Sparse global frame difference detects camera cuts, battle flashes, and menu transitions.
+// Sparse 4x3 global frame difference detects camera cuts, battle flashes, and menu transitions cheaply.
 bool is_scene_cut() {
     float diff_sum = 0.0f;
     [unroll]
-    for (int gy = 0; gy < 4; ++gy) {
+    for (int gy = 0; gy < 3; ++gy) {
         [unroll]
-        for (int gx = 0; gx < 6; ++gx) {
-            float2 guv = float2(((float)gx + 0.5f) / 6.0f, ((float)gy + 0.5f) / 4.0f);
+        for (int gx = 0; gx < 4; ++gx) {
+            float2 guv = float2(((float)gx + 0.5f) / 4.0f, ((float)gy + 0.5f) / 3.0f);
             diff_sum += abs(luma(sample_src(guv)) - luma(sample_prev(guv)));
         }
     }
-    return (diff_sum * (1.0f / 24.0f)) > 0.24f;
+    return (diff_sum * (1.0f / 12.0f)) > 0.24f;
 }
 
 // pass_mode == 3: FSR 3.1-style disocclusion-aware bidirectional synthesis + UI safety + scene-cut gating.
@@ -627,7 +627,19 @@ float3 apply_dlaa(float2 uv, float2 rcp) {
     float3 nbrH = ((lW > lE) == hBright) ? cW : cE;
     float blend = min(0.5f, max(wV, wH));
     float3 nbr = (nbrV * wV + nbrH * wH) / wSum;
-    return lerp(cM, nbr, blend);
+    float3 res = lerp(cM, nbr, blend);
+    float3 cNW = sample_src(uv + float2(-rcp.x, -rcp.y));
+    float3 cNE = sample_src(uv + float2( rcp.x, -rcp.y));
+    float3 cSW = sample_src(uv + float2(-rcp.x,  rcp.y));
+    float3 cSE = sample_src(uv + float2( rcp.x,  rcp.y));
+    float d1 = abs(luma(cNW) - luma(cSE));
+    float d2 = abs(luma(cNE) - luma(cSW));
+    if (!symHSpike && !symVSpike && max(d1, d2) > 0.14f) {
+        float3 dAvg = (d1 < d2) ? 0.5f * (cNW + cSE) : 0.5f * (cNE + cSW);
+        float dAmt = clamp(abs(d1 - d2) * 1.15f, 0.0f, 0.22f);
+        res = lerp(res, dAvg, dAmt);
+    }
+    return res;
 }
 
 float morph_diff(float3 a, float3 b, bool smaa) {
@@ -744,12 +756,102 @@ float3 apply_nfaa(float2 uv, float2 rcp) {
     float strength = saturate((gradLen - 0.24f) * 1.4f) * saturate(diag * 2.5f);
     if (strength <= 1e-4f) return cM;
     float2 t = float2(-n.y, n.x);
-    float2 stepUv = rcp * 0.65f;
-    float3 avg = (sample_src(uv + t * stepUv) +
-                  sample_src(uv - t * stepUv) +
-                  sample_src(uv + (n * 0.5f + t * 0.5f) * stepUv) +
-                  sample_src(uv + (n * 0.5f - t * 0.5f) * stepUv)) * 0.25f;
-    return lerp(cM, avg, 0.72f * strength);
+    float2 stepInner = rcp * 0.45f;
+    float2 stepOuter = rcp * 0.85f;
+    float3 avg = (sample_src(uv + t * stepInner) +
+                  sample_src(uv - t * stepInner) +
+                  sample_src(uv + t * stepOuter) +
+                  sample_src(uv - t * stepOuter) +
+                  sample_src(uv + (n * 0.4f + t * 0.5f) * stepOuter) +
+                  sample_src(uv + (n * 0.4f - t * 0.5f) * stepOuter)) * (1.0f / 6.0f);
+    return lerp(cM, avg, 0.78f * strength);
+}
+
+// Conservative Morphological AA (CMAA 2.0): L/Z-shape corner smoothing preserving thin UI/text stems.
+float3 apply_cmaa2(float2 uv, float2 rcp) {
+    float3 cM = sample_src(uv);
+    float3 cN = sample_src(uv + float2(0.0f, -rcp.y));
+    float3 cS = sample_src(uv + float2(0.0f,  rcp.y));
+    float3 cW = sample_src(uv + float2(-rcp.x, 0.0f));
+    float3 cE = sample_src(uv + float2( rcp.x, 0.0f));
+    float dN = color_delta_max(cM, cN);
+    float dS = color_delta_max(cM, cS);
+    float dW = color_delta_max(cM, cW);
+    float dE = color_delta_max(cM, cE);
+    const float thr = 0.05f;
+    bool eN = dN > thr, eS = dS > thr, eW = dW > thr, eE = dE > thr;
+    int cnt = (int)eN + (int)eS + (int)eW + (int)eE;
+    if (cnt == 0 || cnt == 4) return cM;
+
+    float wN = 0.0f, wS = 0.0f, wW = 0.0f, wE = 0.0f;
+    bool hPair = (eN != eS);
+    bool vPair = (eW != eE);
+    if (hPair && vPair) {
+        float3 cN2 = sample_src(uv + float2(0.0f, -2.0f * rcp.y));
+        float3 cS2 = sample_src(uv + float2(0.0f,  2.0f * rcp.y));
+        float3 cW2 = sample_src(uv + float2(-2.0f * rcp.x, 0.0f));
+        float3 cE2 = sample_src(uv + float2( 2.0f * rcp.x, 0.0f));
+        bool longN = color_delta_max(cM, cN2) > thr;
+        bool longS = color_delta_max(cM, cS2) > thr;
+        bool longW = color_delta_max(cM, cW2) > thr;
+        bool longE = color_delta_max(cM, cE2) > thr;
+        if (eN && (longW || longE)) wN = max(wN, 0.30f);
+        if (eS && (longW || longE)) wS = max(wS, 0.30f);
+        if (eW && (longN || longS)) wW = max(wW, 0.30f);
+        if (eE && (longN || longS)) wE = max(wE, 0.30f);
+        if (wN + wS + wW + wE <= 1e-4f) {
+            if (eN) wN = 0.22f;
+            if (eS) wS = 0.22f;
+            if (eW) wW = 0.22f;
+            if (eE) wE = 0.22f;
+        }
+    } else if (cnt == 1) {
+        float3 cNW = sample_src(uv + float2(-rcp.x, -rcp.y));
+        float3 cNE = sample_src(uv + float2( rcp.x, -rcp.y));
+        float3 cSW = sample_src(uv + float2(-rcp.x,  rcp.y));
+        float3 cSE = sample_src(uv + float2( rcp.x,  rcp.y));
+        if (eN && (color_delta_max(cW, cNW) < thr || color_delta_max(cE, cNE) < thr)) wN = 0.16f;
+        if (eS && (color_delta_max(cW, cSW) < thr || color_delta_max(cE, cSE) < thr)) wS = 0.16f;
+        if (eW && (color_delta_max(cN, cNW) < thr || color_delta_max(cS, cSW) < thr)) wW = 0.16f;
+        if (eE && (color_delta_max(cN, cNE) < thr || color_delta_max(cS, cSE) < thr)) wE = 0.16f;
+    }
+    float wSum = wN + wS + wW + wE;
+    if (wSum <= 1e-4f) return cM;
+    float sc = (wSum > 0.50f) ? (0.50f / wSum) : 1.0f;
+    return cM * (1.0f - wSum * sc) + cN * (wN * sc) + cS * (wS * sc) + cW * (wW * sc) + cE * (wE * sc);
+}
+
+// pass_mode == 7: Second refinement pass for SMAA 2x Ultra (smooths residual staircase steps along tangent).
+float3 apply_smaa_refine(float2 uv, float2 rcp) {
+    float3 cM = sample_src(uv);
+    float lNW = luma(sample_src(uv + float2(-rcp.x, -rcp.y)));
+    float lN  = luma(sample_src(uv + float2(0.0f,   -rcp.y)));
+    float lNE = luma(sample_src(uv + float2( rcp.x, -rcp.y)));
+    float lW  = luma(sample_src(uv + float2(-rcp.x,  0.0f)));
+    float lM  = luma(cM);
+    float lE  = luma(sample_src(uv + float2( rcp.x,  0.0f)));
+    float lSW = luma(sample_src(uv + float2(-rcp.x,  rcp.y)));
+    float lS  = luma(sample_src(uv + float2(0.0f,    rcp.y)));
+    float lSE = luma(sample_src(uv + float2( rcp.x,  rcp.y)));
+    float gx = (lNE + 2.0f * lE + lSE) - (lNW + 2.0f * lW + lSW);
+    float gy = (lSW + 2.0f * lS + lSE) - (lNW + 2.0f * lN + lNE);
+    float gLen = sqrt(gx * gx + gy * gy);
+    if (gLen < 0.16f) return cM;
+    float2 n = float2(gx, gy) / gLen;
+    float diag = abs(n.x) * abs(n.y);
+    if (diag < 0.08f) return cM;
+    float2 t = float2(-n.y, n.x);
+    float3 p1 = sample_src(uv + t * rcp * 0.75f);
+    float3 p2 = sample_src(uv - t * rcp * 0.75f);
+    float3 p3 = sample_src(uv + t * rcp * 1.45f);
+    float3 p4 = sample_src(uv - t * rcp * 1.45f);
+    float3 smooth_t = (p1 + p2) * 0.35f + (p3 + p4) * 0.15f;
+    float amt = saturate((gLen - 0.16f) * 1.2f) * saturate(diag * 3.0f) * 0.62f;
+    float mnL = min(lM, min(min(lN, lS), min(lW, lE)));
+    float mxL = max(lM, max(max(lN, lS), max(lW, lE)));
+    float3 mixed = lerp(cM, smooth_t, amt);
+    return clamp(mixed, float3(min(cM.r, mnL), min(cM.g, mnL), min(cM.b, mnL)),
+                 float3(max(cM.r, mxL), max(cM.g, mxL), max(cM.b, mxL)));
 }
 
 void easu_set(inout float2 dir, inout float len, float w, float la, float lb, float lc, float ld, float le) {
@@ -870,7 +972,7 @@ float3 apply_rcas(float2 uv, float2 rcp, float sharp) {
     float3 hitMax = (1.0f - mx) / max(4.0f * (1.0f - mn), float3(1e-5f, 1e-5f, 1e-5f));
     float3 limitRGB = min(hitMin, hitMax);
     float safeLobe = min(limitRGB.r, min(limitRGB.g, limitRGB.b));
-    float peak = lerp(0.06f, 0.1875f, saturate(sharp));
+    float peak = lerp(0.015f, 0.1875f, saturate(sharp));
     float lobe = -min(max(safeLobe, 0.0f), peak);
     float rcpL = 1.0f / (1.0f + 4.0f * lobe);
     return saturate((e + lobe * (n + s + w + ea)) * rcpL);
@@ -895,6 +997,11 @@ float4 PSMain(PSIn input) : SV_Target {
         return float4(read_frame(input.uv, rcp), 1.0f);
     }
 
+    if (pass_mode == 7) {
+        float ref_stride = clamp(aa_info.x * 0.45f, 1.0f, 1.8f);
+        return float4(apply_smaa_refine(input.uv, rcp * ref_stride), 1.0f);
+    }
+
     if (pass_mode == 0) {
         int aa_mode = (int)round(fsr_info.y);
         float aa_stride = clamp(aa_info.x * 0.5f, 1.0f, 2.0f);
@@ -905,10 +1012,12 @@ float4 PSMain(PSIn input) : SV_Target {
             return float4(apply_dlaa(input.uv, aa_rcp), 1.0f);
         } else if (aa_mode == 3) {
             return float4(apply_morph_aa(input.uv, aa_rcp, false), 1.0f);
-        } else if (aa_mode == 4) {
+        } else if (aa_mode == 4 || aa_mode == 7) {
             return float4(apply_morph_aa(input.uv, aa_rcp, true), 1.0f);
         } else if (aa_mode == 5) {
             return float4(apply_nfaa(input.uv, aa_rcp), 1.0f);
+        } else if (aa_mode == 6) {
+            return float4(apply_cmaa2(input.uv, aa_rcp), 1.0f);
         } else {
             float fxaa_stride = clamp(aa_info.x * 0.375f, 1.0f, 1.5f);
             float rel_thresh = (filt == 4) ? 0.0625f : 0.095f;
@@ -934,7 +1043,7 @@ float4 PSMain(PSIn input) : SV_Target {
     }
 
     float3 col;
-    float rcas_sharp = (aa_info.y > 0.5f) ? (fsr_info.w * 0.45f) : fsr_info.w;
+    float rcas_sharp = (aa_info.y > 0.5f) ? (fsr_info.w * 0.25f) : fsr_info.w;
     if (filt == 0) {
         float2 snap = (floor(input.uv * src_info.zw) + 0.5f) * rcp;
         col = sample_src(snap);
@@ -1237,6 +1346,11 @@ struct D3D11GpuBackend::Impl {
     ID3D11ShaderResourceView *aa_srv{};
     int aa_w{};
     int aa_h{};
+    ID3D11Texture2D *aa2_tex{};
+    ID3D11RenderTargetView *aa2_rtv{};
+    ID3D11ShaderResourceView *aa2_srv{};
+    int aa2_w{};
+    int aa2_h{};
     ID3D11Texture2D *upscale_tex{};
     ID3D11RenderTargetView *upscale_rtv{};
     ID3D11ShaderResourceView *upscale_srv{};
@@ -1888,6 +2002,9 @@ void D3D11GpuBackend::shutdown() {
     safe_release(impl_->aa_srv); impl_->aa_srv = nullptr;
     safe_release(impl_->aa_rtv); impl_->aa_rtv = nullptr;
     safe_release(impl_->aa_tex); impl_->aa_tex = nullptr;
+    safe_release(impl_->aa2_srv); impl_->aa2_srv = nullptr;
+    safe_release(impl_->aa2_rtv); impl_->aa2_rtv = nullptr;
+    safe_release(impl_->aa2_tex); impl_->aa2_tex = nullptr;
     safe_release(impl_->upscale_srv); impl_->upscale_srv = nullptr;
     safe_release(impl_->upscale_rtv); impl_->upscale_rtv = nullptr;
     safe_release(impl_->upscale_tex); impl_->upscale_tex = nullptr;
@@ -1906,6 +2023,8 @@ void D3D11GpuBackend::shutdown() {
     impl_->fg_h = 0;
     impl_->aa_w = 0;
     impl_->aa_h = 0;
+    impl_->aa2_w = 0;
+    impl_->aa2_h = 0;
     impl_->upscale_w = 0;
     impl_->upscale_h = 0;
     impl_->active_scene_srv = nullptr;
@@ -2340,7 +2459,11 @@ void D3D11GpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
     const bool need_aa_pass = (active_aa > 0) &&
                               impl_->ensure_post_target(impl_->aa_tex, impl_->aa_rtv, impl_->aa_srv,
                                   impl_->aa_w, impl_->aa_h, src_w, src_h);
+    const bool need_aa2_pass = need_aa_pass && (active_aa == 7) &&
+                               impl_->ensure_post_target(impl_->aa2_tex, impl_->aa2_rtv, impl_->aa2_srv,
+                                   impl_->aa2_w, impl_->aa2_h, src_w, src_h);
     const bool need_upscale_pass = (settings_.texture_filter >= 2) &&
+                                   (dst_iw != src_w || dst_ih != src_h) &&
                                    impl_->ensure_post_target(impl_->upscale_tex, impl_->upscale_rtv, impl_->upscale_srv,
                                        impl_->upscale_w, impl_->upscale_h, dst_iw, dst_ih);
 
@@ -2493,6 +2616,12 @@ void D3D11GpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         draw_post_pass(impl_->aa_rtv, src_w, src_h, full_quad, stage_srv,
             stage_srv, nullptr, impl_->samp_linear_clamp, pc);
         stage_srv = impl_->aa_srv;
+        if (need_aa2_pass) {
+            pc.fsr_info[2] = 7.0f;
+            draw_post_pass(impl_->aa2_rtv, src_w, src_h, full_quad, stage_srv,
+                stage_srv, nullptr, impl_->samp_linear_clamp, pc);
+            stage_srv = impl_->aa2_srv;
+        }
     }
 
     if (need_upscale_pass) {

@@ -99,7 +99,7 @@ private:
         int window_mode{0};    // 0:Windowed, 1:Borderless Fullscreen, 2:Exclusive Fullscreen
         int scaling_mode{0};   // 0:Aspect Fit, 1:Integer, 2:Stretch, 3:16:9 Fill (Crop)
         int texture_filter{4}; // 0:Nearest, 1:Linear, 2:FSR 1.0 Balanced, 3:FSR 1.0 Ultra Crisp, 4:FSR 1.0 + Quality AA
-        int aa_mode{4};        // 0:Off, 1:FXAA Quality, 2:DLAA (Sharp), 3:MLAA (Morph), 4:SMAA 1x (Color Edge), 5:NFAA (Normal Filter)
+        int aa_mode{4};        // 0:Off, 1:FXAA 3.11, 2:DLAA, 3:MLAA, 4:SMAA 1x, 5:NFAA, 6:CMAA 2.0, 7:SMAA 2x Ultra
         int frame_gen{1};      // 0:Off, 1:FSR 3.1 Optical Flow, 2:Blend Smooth
         int framerate_mode{1}; // 0:30 FPS, 1:60 FPS, 2:120 FPS, 3:Unlocked, 4:144 FPS, 5:240 FPS, 6:Auto (Monitor Hz)
         int sim_speed_mode{0}; // 0:1.0x Normal (30 Hz), 1:Unlocked

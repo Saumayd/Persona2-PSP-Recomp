@@ -14,8 +14,8 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("Persona2-PSP-Recomp Contributors")]
 [assembly: AssemblyProduct("Persona 2 PSP Android Recompiler")]
 [assembly: AssemblyCopyright("MIT License - Persona2-PSP-Recomp Contributors")]
-[assembly: AssemblyVersion("1.2.2.0")]
-[assembly: AssemblyFileVersion("1.2.2.0")]
+[assembly: AssemblyVersion("1.2.3.0")]
+[assembly: AssemblyFileVersion("1.2.3.0")]
 
 internal sealed class AndroidLauncher : Form
 {
@@ -108,7 +108,7 @@ internal sealed class AndroidLauncher : Form
 
     private AndroidLauncher(bool smoke)
     {
-        Text = "Persona 2 PSP Android Recompiler  •  v1.2.2";
+        Text = "Persona 2 PSP Android Recompiler  •  v1.2.3";
         if (File.Exists(Inspector)) Icon = Icon.ExtractAssociatedIcon(Inspector);
         BackColor = Background;
         ForeColor = Foreground;

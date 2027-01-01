@@ -264,6 +264,7 @@ struct SdlGpuBackend::Impl {
     SDL_GPUTexture *flow_tex{};
     SDL_GPUTexture *fg_tex{};
     SDL_GPUTexture *aa_tex{};
+    SDL_GPUTexture *aa2_tex{};
     SDL_GPUTexture *upscale_tex{};
     SDL_GPUTexture *present_offscreen{};
     int prev_scene_w{};
@@ -278,6 +279,8 @@ struct SdlGpuBackend::Impl {
     int fg_h{};
     int aa_w{};
     int aa_h{};
+    int aa2_w{};
+    int aa2_h{};
     int upscale_w{};
     int upscale_h{};
     int present_offscreen_w{};
@@ -1019,6 +1022,7 @@ void SdlGpuBackend::shutdown() {
     if (impl_->flow_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->flow_tex); impl_->flow_tex = nullptr; }
     if (impl_->fg_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->fg_tex); impl_->fg_tex = nullptr; }
     if (impl_->aa_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->aa_tex); impl_->aa_tex = nullptr; }
+    if (impl_->aa2_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->aa2_tex); impl_->aa2_tex = nullptr; }
     if (impl_->upscale_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->upscale_tex); impl_->upscale_tex = nullptr; }
     if (impl_->present_offscreen != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->present_offscreen); impl_->present_offscreen = nullptr; }
     if (impl_->ge_vb != nullptr) { SDL_ReleaseGPUBuffer(impl_->dev, impl_->ge_vb); impl_->ge_vb = nullptr; }
@@ -1049,6 +1053,8 @@ void SdlGpuBackend::shutdown() {
     impl_->fg_h = 0;
     impl_->aa_w = 0;
     impl_->aa_h = 0;
+    impl_->aa2_w = 0;
+    impl_->aa2_h = 0;
     impl_->upscale_w = 0;
     impl_->upscale_h = 0;
     impl_->present_offscreen_w = 0;
@@ -1433,8 +1439,11 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
     const bool need_aa_pass = (impl_->active_scene_tex != nullptr) &&
                               (active_aa > 0) &&
                               impl_->ensure_post_tex(impl_->aa_tex, impl_->aa_w, impl_->aa_h, src_w, src_h);
+    const bool need_aa2_pass = need_aa_pass && (active_aa == 7) &&
+                               impl_->ensure_post_tex(impl_->aa2_tex, impl_->aa2_w, impl_->aa2_h, src_w, src_h);
     const bool need_upscale_pass = (impl_->active_scene_tex != nullptr) &&
                                    (settings_.texture_filter >= 2) &&
+                                   (dst_iw != src_w || dst_ih != src_h) &&
                                    impl_->ensure_post_tex(impl_->upscale_tex, impl_->upscale_w, impl_->upscale_h, dst_iw, dst_ih);
 
     const float x0 = (dst_x / static_cast<float>(out_w_)) * 2.0f - 1.0f;
@@ -1609,6 +1618,12 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         run_pass(impl_->aa_tex, src_w, src_h, false, 0u,
             stage_tex, stage_tex, nullptr, impl_->samp_linear_clamp, pc);
         stage_tex = impl_->aa_tex;
+        if (need_aa2_pass) {
+            pc.fsr_info[2] = 7.0f;
+            run_pass(impl_->aa2_tex, src_w, src_h, false, 0u,
+                stage_tex, stage_tex, nullptr, impl_->samp_linear_clamp, pc);
+            stage_tex = impl_->aa2_tex;
+        }
     }
 
     if (need_upscale_pass) {

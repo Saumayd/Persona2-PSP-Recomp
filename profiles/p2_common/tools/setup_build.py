@@ -197,7 +197,7 @@ def download_mega_pack(entry: dict, path: Path):
             total = 0
             last_report = 0
             total_mb = entry["size"] / (1024 * 1024)
-            req_headers = {"User-Agent": "Persona2Recompiler/1.2.2"}
+            req_headers = {"User-Agent": "Persona2Recompiler/1.2.3"}
             with p2_mods.urlopen(address.geturl(), headers=req_headers, timeout=180) as stream, path.open("wb") as destination:
                 while data := stream.read(1024 * 1024):
                     total += len(data)

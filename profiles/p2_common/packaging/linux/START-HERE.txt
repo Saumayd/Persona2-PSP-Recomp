@@ -1,18 +1,19 @@
-PERSONA 2  /  Linux Desktop  /  v1.2.2
+PERSONA 2  /  Linux Desktop  /  v1.2.3
 
 Builds Persona 2: Innocent Sin and Eternal Punishment natively on 64-bit Linux
 from your own PSP ISO files. No game data is bundled.
 
-What's new in Linux v1.2.2
+What's new in Linux v1.2.3
+- Native FSR 3.1-style multi-pass hierarchical optical flow frame generation
+  (coarse 1/16 -> fine 1/8 -> bilateral smooth -> disocclusion-aware warp,
+  scene-cut detection, static UI lock) with dynamic 30/60->120/144/240/Auto Hz.
+- Stable 120 Hz pacing (Windows high-resolution waitable timer, 4x3 scene-cut
+  check, skipped redundant 1:1 upscale pass) on Vulkan and Direct3D 11.
+- 8 scale-aware anti-aliasing options in F1 -> Video -> Anti-Aliasing (P2_AA=0..7):
+  Off, FXAA 3.11, DLAA+Diag, MLAA, SMAA 1x, NFAA Dual, CMAA 2.0, SMAA 2x Ultra.
 - Eternal Punishment quick-build optimization (-O1 default) & O(1) HD texture
-  lookup caching (fixes 16-26 FPS slowdown reported in #45).
-- Manual PPSSPP HD texture pack installer (Tools -> Install HD texture pack,
-  no rebuild needed, #43) and --hd-pack CLI flag.
-- Opt-in build-time C++ code mod loader (p2mod.json, #44) — see MODDING.md.
-- QoL: Borderless fullscreen, focus-loss mute/pause, F12 clean PNG screenshots,
-  2x/3x/4x turbo (hold ` or F4), quick-save slots 0-9 (F6/F7), Swap O/X,
-  restore/migrate saves, disk-space preflight, update checker & desktop shortcuts.
-- Automatic pinned SDL3 3.4.16 source fallback when libsdl3-dev is unavailable.
+  lookup caching (#45), manual HD texture pack installer (#43), opt-in C++ code
+  mod loader (#44), and automatic SDL3 3.4.16 source fallback.
 - Multi-pass FSR 1.0 upscaler (12-tap EASU / 4-tap RGSS downsample / output-space RCAS).
 - 6 antialiasing options in F1 -> Video -> Anti-Aliasing (P2_AA=0..5):
   Off, FXAA Quality, DLAA, MLAA, SMAA 1x (default), and NFAA (Normal Filter).
@@ -26,8 +27,8 @@ What's new in Linux v1.2.2
 - Test Vulkan / Test SW safe-video launchers alongside Play and Open folder.
 
 Easiest setup on Debian and Ubuntu
-Open Persona2-Linux-Desktop-v1.2.2-amd64.deb in your software installer (or run
-`sudo apt install ./Persona2-Linux-Desktop-v1.2.2-amd64.deb`), then launch
+Open Persona2-Linux-Desktop-v1.2.3-amd64.deb in your software installer (or run
+`sudo apt install ./Persona2-Linux-Desktop-v1.2.3-amd64.deb`), then launch
 "Persona 2 Recompiler" from your applications menu. When libsdl3-dev is not in
 your distro repos, the builder automatically downloads, SHA-256 verifies, and
 compiles SDL3 3.4.16 locally into ~/.local/share/Persona2Recompiler/Toolchain.

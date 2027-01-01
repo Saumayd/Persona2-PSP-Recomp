@@ -268,11 +268,13 @@ constexpr float kPanelH = 278.0f;
 
 [[nodiscard]] const char *aa_mode_label(int mode) noexcept {
     switch (mode) {
-    case 1: return "FXAA Quality";
+    case 1: return "FXAA 3.11 (Quality)";
     case 2: return "DLAA (Sharp)";
     case 3: return "MLAA (Morph)";
     case 4: return "SMAA 1x (Color Edge)";
     case 5: return "NFAA (Normal Filter)";
+    case 6: return "CMAA 2.0 (Sharp Shapes)";
+    case 7: return "SMAA 2x Ultra (HQ)";
     case 0:
     default: return "Off";
     }
@@ -630,7 +632,7 @@ void SdlHost::load_config() {
         else if (key == "mobile_keep_awake") mobile_keep_awake_ = val != 0;
 #endif
         else if (key == "texture_filter") settings_.texture_filter = std::clamp(val, 0, 4);
-        else if (key == "aa_mode") settings_.aa_mode = std::clamp(val, 0, 5);
+        else if (key == "aa_mode") settings_.aa_mode = std::clamp(val, 0, 7);
         else if (key == "frame_gen") settings_.frame_gen = std::clamp(val, 0, 2);
         else if (key == "framerate_mode") settings_.framerate_mode = std::clamp(val, 0, 6);
         else if (key == "sim_speed_mode") settings_.sim_speed_mode = std::clamp(val, 0, 1);
@@ -1421,7 +1423,7 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
         skip_auto_save_ = true;
     }
     if (const char *aa_env = std::getenv("P2_AA"); aa_env != nullptr && aa_env[0] != '\0') {
-        settings_.aa_mode = std::clamp(std::atoi(aa_env), 0, 5);
+        settings_.aa_mode = std::clamp(std::atoi(aa_env), 0, 7);
         skip_auto_save_ = true;
     }
     if (const char *fg_env = std::getenv("P2_FRAME_GEN"); fg_env != nullptr && fg_env[0] != '\0') {
@@ -1595,7 +1597,7 @@ void SdlHost::adjust_menu_item(int index, int delta) {
             break;
         case kTab0Scaling: settings_.scaling_mode = wrap_index(settings_.scaling_mode, delta, 4); break;
         case kTab0Upscaler: settings_.texture_filter = wrap_index(settings_.texture_filter, delta, 5); break;
-        case kTab0AntiAliasing: settings_.aa_mode = wrap_index(settings_.aa_mode, delta, 6); break;
+        case kTab0AntiAliasing: settings_.aa_mode = wrap_index(settings_.aa_mode, delta, 8); break;
         case kTab0FrameGen: settings_.frame_gen = wrap_index(settings_.frame_gen, delta, 3); break;
         case kTab0DisplayFps: settings_.framerate_mode = wrap_index(settings_.framerate_mode, delta, 7); break;
         case kTab0ResetDefaults:
@@ -1992,7 +1994,7 @@ void SdlHost::pump_events(bool force) {
             } else if (row == 1) {
                 settings_.texture_filter = wrap_index(settings_.texture_filter, delta, 5);
             } else if (row == 2) {
-                settings_.aa_mode = wrap_index(settings_.aa_mode, delta, 6);
+                settings_.aa_mode = wrap_index(settings_.aa_mode, delta, 8);
             } else if (row == 3) {
                 int pos = 0;
                 for (int k = 0; k < static_cast<int>(k2dFilterOrder.size()); ++k) {
@@ -3362,7 +3364,10 @@ std::optional<DisplaySchedule::Time> SdlHost::service_display_tick() {
     if (last_pad_.quit_requested || !use_display_schedule()) return std::nullopt;
     const auto period = DisplaySchedule::Period{static_cast<std::int64_t>(1'000'000.0 / target_hz_)};
     if (const auto slot = display_schedule_.take_due(DisplaySchedule::Clock::now(), period)) {
-        emit_display_frame(display_schedule_.interpolation_auto(*slot, period), settings_.vsync, true);
+        // When targeting above the panel refresh rate (e.g. 120 Hz FG on a 60/90 Hz display),
+        // avoid blocking VSync drops on D3D11 while keeping Vulkan MAILBOX tear-free.
+        const bool allow_vsync = settings_.vsync && (target_hz_ <= query_monitor_hz() + 1.0);
+        emit_display_frame(display_schedule_.interpolation_auto(*slot, period), allow_vsync, true);
     }
     return display_schedule_.next();
 }

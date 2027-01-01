@@ -15,8 +15,8 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("Persona2-PSP-Recomp Contributors")]
 [assembly: AssemblyProduct("Persona 2 PSP Recompiler")]
 [assembly: AssemblyCopyright("MIT License - Persona2-PSP-Recomp Contributors")]
-[assembly: AssemblyVersion("1.2.2.0")]
-[assembly: AssemblyFileVersion("1.2.2.0")]
+[assembly: AssemblyVersion("1.2.3.0")]
+[assembly: AssemblyFileVersion("1.2.3.0")]
 
 internal sealed class SetupLauncher : Form
 {
@@ -122,7 +122,7 @@ internal sealed class SetupLauncher : Form
 
     private SetupLauncher(bool smoke)
     {
-        Text = "Persona 2 PSP Recompiler  •  v1.2.2";
+        Text = "Persona 2 PSP Recompiler  •  v1.2.3";
         if (File.Exists(Inspector)) Icon = Icon.ExtractAssociatedIcon(Inspector);
         BackColor = Background;
         ForeColor = Foreground;
@@ -622,7 +622,7 @@ internal sealed class SetupLauncher : Form
             cancelled = false;
             stage = "Starting setup";
             firstError = null;
-            buildLog.WriteLine("Persona 2 Recompiler v1.2.2 | " + disc + " | " + DateTime.Now.ToString("s"));
+            buildLog.WriteLine("Persona 2 Recompiler v1.2.3 | " + disc + " | " + DateTime.Now.ToString("s"));
             log.Clear();
             progress.Value = 0;
             status.Text = "Starting setup";
@@ -960,7 +960,7 @@ internal sealed class SetupLauncher : Form
         try
         {
             var sb = new StringBuilder();
-            sb.AppendLine("Persona 2 PSP Recompiler v1.2.2 Diagnostics");
+            sb.AppendLine("Persona 2 PSP Recompiler v1.2.3 Diagnostics");
             sb.AppendLine("OS: " + Environment.OSVersion + (Environment.Is64BitOperatingSystem ? " (x64)" : " (x86)"));
             sb.AppendLine(".NET: " + Environment.Version);
             try

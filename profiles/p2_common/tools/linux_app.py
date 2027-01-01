@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Linux desktop front end for the Persona 2 PSP recompiler (Windows v1.2.2 feature parity)."""
+"""Linux desktop front end for the Persona 2 PSP recompiler (Windows v1.2.3 feature parity)."""
 
 from __future__ import annotations
 
@@ -295,7 +295,7 @@ class App:
         self.cancelled = False
         self.lines = []
 
-        root.title("Persona 2  •  Linux Recompiler v1.2.2")
+        root.title("Persona 2  •  Linux Recompiler v1.2.3")
         root.configure(bg=BG)
         root.minsize(760, 720)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -303,7 +303,7 @@ class App:
 
         main = tk.Frame(root, bg=BG, padx=22, pady=14)
         main.pack(fill="both", expand=True)
-        self.label(main, "PERSONA  2     /     LINUX     •     v1.2.2", "#ff809d", 10, True)
+        self.label(main, "PERSONA  2     /     LINUX     •     v1.2.3", "#ff809d", 10, True)
         self.label(main, "Build your game", INK, 22, True)
         self.label(main, "Windows feature parity: FSR 1.0 + 6 AA modes, HD textures, French v1.2.1, Auto-Save & auto SDL3 fallback.").pack_configure(pady=(0, 8))
 
@@ -710,7 +710,7 @@ class App:
         try:
             req = urllib.request.Request(
                 "https://api.github.com/repos/Saumayd/Persona2-PSP-Recomp/releases?per_page=10",
-                headers={"Accept": "application/vnd.github+json", "User-Agent": "Persona2LinuxRecompiler/1.2.2"},
+                headers={"Accept": "application/vnd.github+json", "User-Agent": "Persona2LinuxRecompiler/1.2.3"},
             )
             with urllib.request.urlopen(req, timeout=6) as resp:
                 parsed = parse_latest_linux_release(resp.read(131072).decode("utf-8", errors="replace"))

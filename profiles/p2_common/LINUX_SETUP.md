@@ -1,7 +1,7 @@
-# Building Persona 2 on Linux (v1.2.2)
+# Building Persona 2 on Linux (v1.2.3)
 
 The native Linux desktop app and command-line builder bring the Linux port up to
-feature parity with the Windows v1.2.2 recompiler:
+feature parity with the Windows v1.2.3 recompiler:
 
 - **Graphics & AA:** Vulkan (default) and software renderers, reimplemented
   multi-pass FSR 1.0 (12-tap EASU / 4-tap RGSS downsample / output-space RCAS),

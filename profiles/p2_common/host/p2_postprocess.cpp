@@ -494,6 +494,8 @@ inline void easu_tap(
         return sample_morph_aa(src, luma, w, h, x, y, false);
     case AntiAliasingMode::Nfaa:
         return sample_nfaa(src, luma, w, h, x, y);
+    case AntiAliasingMode::Cmaa2:
+    case AntiAliasingMode::SmaaUltra:
     case AntiAliasingMode::Smaa1x:
     default:
         return sample_morph_aa(src, luma, w, h, x, y, true);
