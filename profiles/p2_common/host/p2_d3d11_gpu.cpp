@@ -1228,7 +1228,7 @@ struct D3D11GpuBackend::Impl {
         const HdTextureImage *hd_img = nullptr;
         std::uint64_t pack_id = 0u;
         if (!is_video && !is_render_target && cfg.hd_textures && pack.has_entries()) {
-            hd_img = pack.lookup_or_queue(memory, tex, pack_id);
+            hd_img = pack.lookup_or_queue(memory, tex, pack_id, base_key);
         }
 
         const bool is_video_or_dynamic = hd_img == nullptr && (is_video || churn_entry.second >= 2);

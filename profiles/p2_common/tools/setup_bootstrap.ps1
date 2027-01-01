@@ -3,6 +3,8 @@
     [string]$Saves,
     [string]$Patches = "",
     [string]$PsxBin,
+    [string]$HdPack,
+    [string]$CodeMods,
     [string]$PythonDecryptScript,
     [string]$PythonDecryptInterpreter,
     [string]$WorkRoot = (Join-Path $env:LOCALAPPDATA "Persona2Recompiler"),
@@ -471,6 +473,8 @@ function Invoke-Setup {
     if ($Saves) { $arguments += @("--saves", $Saves) }
     if ($Patches) { $arguments += @("--patches", $Patches) }
     if ($PsxBin) { $arguments += @("--psx-bin", $PsxBin) }
+    if ($HdPack) { $arguments += @("--hd-pack", $HdPack) }
+    if ($CodeMods) { $arguments += @("--code-mods", $CodeMods) }
     if ($tc.Xdelta) { $arguments += @("--xdelta", $tc.Xdelta) }
     $pythonExe = Join-Path $tc.Ucrt "bin/python.exe"
     if (-not (Test-Path -LiteralPath $pythonExe -PathType Leaf)) {

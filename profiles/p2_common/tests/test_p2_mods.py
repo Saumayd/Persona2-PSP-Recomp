@@ -147,6 +147,28 @@ class ModInstallerTests(unittest.TestCase):
         if os.name == "nt":
             self.assertEqual(ctx_fn.call_args_list[-1].kwargs, {"force_windows_roots": True})
 
+    def test_install_manual_texture_pack_zip_and_folder(self):
+        game_dir = self.root / "build/bin/game"
+        game_dir.mkdir(parents=True)
+        src_zip = self.root / "ep_pack.zip"
+        with zipfile.ZipFile(src_zip, "w") as zf:
+            zf.writestr("NPJH50581/textures.ini", "[hashes]\n0123456789abcdef01234567 = ui.png\n")
+            zf.writestr("NPJH50581/ui.png", b"png-bytes")
+            zf.writestr("NPJH50581/readme.txt", "ignored")
+        dest, count = p2_mods.install_manual_texture_pack(src_zip, game_dir, disc_id="NPJH-50581")
+        self.assertEqual(count, 1)
+        self.assertEqual(dest, game_dir.parent / "textures/NPJH50581")
+        self.assertTrue((dest / "textures.ini").is_file())
+        self.assertTrue((dest / "ui.png").is_file())
+        self.assertFalse((dest / "readme.txt").exists())
+
+        src_dir = self.root / "folder_pack"
+        src_dir.mkdir()
+        (src_dir / "0123456789abcdef01234567.png").write_bytes(b"png2")
+        dest2, count2 = p2_mods.install_manual_texture_pack(src_dir, game_dir, disc_id="ULUS10584")
+        self.assertEqual(count2, 1)
+        self.assertTrue((dest2 / "0123456789abcdef01234567.png").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,6 +24,7 @@ APP_VERSION = (1, 2, 1)
 MIN_RECOMMENDED_FREE_BYTES = 10 * 1024 * 1024 * 1024
 
 import build_linux as builder
+import p2_mods
 
 HERE = Path(__file__).resolve().parent
 WORK = Path.home() / ".local/share/Persona2Recompiler/LinuxDesktop"
@@ -97,6 +98,7 @@ def build_command(
     psx_bin="",
     py_script="",
     py_interp="",
+    code_mods="",
 ):
     cmd = [sys.executable, "-u", str(HERE / "build_linux.py"), str(iso), "--work", str(work)]
     if saves:
@@ -106,6 +108,8 @@ def build_command(
         cmd.extend(["--patches", ",".join(selected)])
     if "uncensored" in selected and psx_bin:
         cmd.extend(["--psx-bin", str(psx_bin)])
+    if code_mods:
+        cmd.extend(["--code-mods", str(code_mods)])
     if py_script:
         cmd.extend(["--python-decrypt-script", str(py_script)])
         if py_interp:
@@ -283,6 +287,7 @@ class App:
         self.profile = ""
         self.disc = ""
         self.psx_bin = ""
+        self.code_mods_dir = ""
         self.py_script = ""
         self.py_interp = ""
         self.log = None
@@ -358,7 +363,7 @@ class App:
         self.vtest_sw.pack(side="left", padx=(6, 0))
         self.backup_btn = self.button(row, "Saves ▾", self.show_saves_menu)
         self.backup_btn.pack(side="left", padx=(6, 0))
-        self.shortcut_btn = self.button(row, "Shortcut", self.make_shortcut)
+        self.shortcut_btn = self.button(row, "Tools ▾", self.show_tools_menu)
         self.shortcut_btn.pack(side="left", padx=(6, 0))
         self.open = self.button(row, "Open folder", self.folder)
         self.open.pack(side="left", padx=(6, 0))
@@ -546,8 +551,9 @@ class App:
         self.library["values"] = list(self.games)
         self.library.set(next((k for k, v in self.games.items() if v == selected),
                               next(iter(self.games), "Build a game to add it here")))
-        for button in (self.play, self.open, self.backup_btn, self.shortcut_btn, self.vtest_vk, self.vtest_sw):
+        for button in (self.play, self.open, self.backup_btn, self.vtest_vk, self.vtest_sw):
             button.config(state="normal" if self.games and not self.proc else "disabled")
+        self.shortcut_btn.config(state="normal" if not self.proc else "disabled")
 
     def build(self):
         if self.proc or not self.path["iso"].get():
@@ -590,6 +596,7 @@ class App:
             psx_bin=self.psx_bin,
             py_script=self.py_script,
             py_interp=self.py_interp,
+            code_mods=self.code_mods_dir,
         )
         try:
             self.work.mkdir(parents=True, exist_ok=True)
@@ -772,6 +779,56 @@ class App:
             self.status.config(text=f"Migrated {count} save file(s).")
         except OSError as exc:
             messagebox.showerror("Migration failed", str(exc))
+
+    def show_tools_menu(self):
+        exe = self.games.get(self.library.get())
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(label="Create desktop shortcut", command=self.make_shortcut, state="normal" if exe else "disabled")
+        menu.add_separator()
+        menu.add_command(label="Install HD texture pack (ZIP)...", command=lambda: self.install_hd_pack(False), state="normal" if exe else "disabled")
+        menu.add_command(label="Install HD texture pack (folder)...", command=lambda: self.install_hd_pack(True), state="normal" if exe else "disabled")
+        menu.add_separator()
+        mod_lbl = (
+            "Select code mods folder (build-time C++)..."
+            if not self.code_mods_dir
+            else f"Code mods: {Path(self.code_mods_dir).name} (change...)"
+        )
+        menu.add_command(label=mod_lbl, command=self.choose_code_mods)
+        if self.code_mods_dir:
+            menu.add_command(label="Clear code mods", command=self.clear_code_mods)
+        menu.tk_popup(self.shortcut_btn.winfo_rootx(), self.shortcut_btn.winfo_rooty() + self.shortcut_btn.winfo_height())
+
+    def choose_code_mods(self):
+        if not messagebox.askyesno(
+            "Trusted code mods",
+            "Build-time code mods compile arbitrary C/C++ directly into your game executable.\n"
+            "Only enable p2mod.json mods from authors whose code you trust.\n\nSelect a code mods folder?",
+        ):
+            return
+        chosen = filedialog.askdirectory(title="Select CodeMods folder (or a single mod folder with p2mod.json)")
+        if chosen:
+            self.code_mods_dir = chosen
+            self.status.config(text=f"Code mods selected: {Path(chosen).name} (applied on next Build game).")
+
+    def clear_code_mods(self):
+        self.code_mods_dir = ""
+        self.status.config(text="Code mods cleared.")
+
+    def install_hd_pack(self, is_folder: bool):
+        exe = self.games.get(self.library.get())
+        if not exe:
+            return
+        if is_folder:
+            chosen = filedialog.askdirectory(title="Choose an extracted PPSSPP HD texture pack folder")
+        else:
+            chosen = filedialog.askopenfilename(title="Choose a PPSSPP HD texture pack ZIP", filetypes=[("ZIP archives", "*.zip")])
+        if not chosen:
+            return
+        try:
+            dest, count = p2_mods.install_manual_texture_pack(Path(chosen), exe.parent / "game")
+            self.status.config(text=f"Installed {count} textures into {dest.name}.")
+        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            messagebox.showerror("HD texture pack", str(exc))
 
     def make_shortcut(self):
         label = self.library.get()

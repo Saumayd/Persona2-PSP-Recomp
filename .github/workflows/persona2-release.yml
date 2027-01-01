@@ -63,6 +63,16 @@ jobs:
               Set-Content -Path "release_stage\release-notes.md"
           }
 
+      - name: Note optional Authenticode signing status
+        env:
+          HAS_CERT: ${{ secrets.WIN_CERT_PFX_BASE64 != '' }}
+        run: |
+          if ($env:HAS_CERT -eq 'True') {
+            Write-Host "Authenticode signing secret detected."
+          } else {
+            Write-Host "No WIN_CERT_PFX_BASE64 secret configured; release ZIPs remain unsigned (SHA-256 checksums included)."
+          }
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:

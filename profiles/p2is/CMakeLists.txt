@@ -54,10 +54,22 @@ else()
     set(P2IS_GENERATED host/generated_stub.cpp)
 endif()
 
+set(P2_CODE_MOD_SOURCES "")
+set(P2_CODE_MOD_INCLUDE_DIRS "")
+set(P2_CODE_MOD_DEFINES "")
+if(EXISTS "${P2IS_GENERATED_DIR}/p2_mods_manifest.cmake")
+    include("${P2IS_GENERATED_DIR}/p2_mods_manifest.cmake")
+    message(STATUS "p2is: loaded build-time code mod manifest")
+endif()
+
 add_library(p2is_generated OBJECT ${P2IS_GENERATED})
 target_include_directories(p2is_generated PRIVATE
     "${PROJECT_SOURCE_DIR}/include"
-    "${P2IS_GENERATED_DIR}")
+    "${P2IS_GENERATED_DIR}"
+    ${P2_CODE_MOD_INCLUDE_DIRS})
+if(P2_CODE_MOD_DEFINES)
+    target_compile_definitions(p2is_generated PRIVATE ${P2_CODE_MOD_DEFINES})
+endif()
 set_target_properties(p2is_generated PROPERTIES JOB_POOL_COMPILE psprecomp_generated)
 
 option(P2IS_RENDERER "Enable SDL3 + Vulkan renderer checks" ON)
@@ -74,7 +86,7 @@ endif()
 
 include("${P2_COMMON_DIR}/cmake/p2_host.cmake")
 
-set(P2IS_HOST_SOURCES host/main.cpp $<TARGET_OBJECTS:p2is_generated>)
+set(P2IS_HOST_SOURCES host/main.cpp $<TARGET_OBJECTS:p2is_generated> ${P2_CODE_MOD_SOURCES})
 if(WIN32 AND EXISTS "${P2IS_PROFILE_DIR}/host/p2is.rc")
     list(APPEND P2IS_HOST_SOURCES host/p2is.rc)
 endif()
@@ -82,7 +94,11 @@ endif()
 p2_add_game_target(Yakumo p2is p2is_generated ${P2IS_HOST_SOURCES})
 p2_configure_host_target(Yakumo)
 target_include_directories(Yakumo PRIVATE
-    "${P2IS_PROFILE_DIR}/host")
+    "${P2IS_PROFILE_DIR}/host"
+    ${P2_CODE_MOD_INCLUDE_DIRS})
+if(P2_CODE_MOD_DEFINES)
+    target_compile_definitions(Yakumo PRIVATE ${P2_CODE_MOD_DEFINES})
+endif()
 target_link_libraries(Yakumo PRIVATE psprecomp_core)
 set_target_properties(Yakumo PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"

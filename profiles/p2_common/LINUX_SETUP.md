@@ -96,3 +96,13 @@ python3 profiles/p2_common/tools/build_linux.py "/path/to/ULUS-10584.iso" \
 Rerunning the same command reuses `~/.local/share/Persona2Recompiler` and skips
 occupied save slots. Switching patches produces a separate workspace so existing
 saves are never overwritten.
+
+### Manual HD texture packs & code mods
+
+- **Manual HD texture pack (no rebuild needed):** Use **Tools → Install HD
+  texture pack (ZIP / folder)...** in the desktop app, copy the pack into
+  `~/.local/share/Persona2Recompiler/.../build/bin/textures/<DISC_ID>/` (or
+  `~/Documents/Persona2/textures/<DISC_ID>/`), or pass `--hd-pack <path>` to
+  `build_linux.py`.
+- **Build-time C++ code mods (`p2mod.json`):** See [MODDING.md](MODDING.md)
+  (**Tools → Select code mods folder...** or `--code-mods <path>`).

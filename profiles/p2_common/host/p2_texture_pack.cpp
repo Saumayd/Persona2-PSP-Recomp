@@ -337,6 +337,7 @@ void TexturePackManager::initialize(const std::string &game_title, const std::fi
     entries_.clear();
     dumped_keys_.clear();
     tall_cache_.clear();
+    lookup_cache_.clear();
 
     // Scan <exe_dir>/textures and optional user Documents/Persona2/textures (with game-ID subfolders).
     auto scan_with_subfolders = [this, &game_title](const std::filesystem::path &dir) {
@@ -356,9 +357,9 @@ void TexturePackManager::initialize(const std::string &game_title, const std::fi
         scan_with_subfolders(std::filesystem::path(unix_home) / "Documents" / "Persona2" / "textures");
     }
     if (game_title.find("Innocent Sin") != std::string::npos) {
-        for (const char *id : {"308752", "451629", "is-hd-fr", "376821"}) scan_mod(mods_dir / id);
+        for (const char *id : {"308752", "451629", "is-hd-fr", "376821", "manual-hd"}) scan_mod(mods_dir / id);
     } else if (game_title.find("Eternal Punishment") != std::string::npos) {
-        for (const char *id : {"ep-ppsspp", "489695"}) scan_mod(mods_dir / id);
+        for (const char *id : {"ep-ppsspp", "489695", "manual-hd"}) scan_mod(mods_dir / id);
     }
 
     if (!hash_map_.empty()) {
@@ -421,6 +422,7 @@ void TexturePackManager::shutdown() {
     workers_.clear();
     hash_map_.clear();
     tall_cache_.clear();
+    lookup_cache_.clear();
     entries_.clear();
     initialized_ = false;
 }
@@ -610,31 +612,64 @@ std::size_t TexturePackManager::find_tall_texture(const GuestMemory &memory, con
 }
 
 const HdTextureImage *TexturePackManager::lookup_or_queue(const GuestMemory &memory, const TextureState &tex,
-    std::uint64_t &out_pack_id) {
+    std::uint64_t &out_pack_id, std::uint64_t hint_key) {
     if (!enabled_ || hash_map_.empty()) return nullptr;
 
+    std::uint64_t cache_key = 0u;
     std::size_t idx = SIZE_MAX;
-    for (const bool reduced : {true, false}) {
-        for (const auto &key : replacement_keys(memory, tex, reduced)) {
-            if (const auto it = hash_map_.find(key); it != hash_map_.end()) {
-                idx = it->second;
-                break;
+    bool cache_hit = false;
+    if (hint_key != 0u) {
+        cache_key = hint_key;
+        const auto mix = [&cache_key](std::uint64_t v) {
+            cache_key ^= v;
+            cache_key *= 0x100000001B3ull;
+        };
+        if (tex.format == TextureFormat::Clut4 || tex.format == TextureFormat::Clut8 ||
+            tex.format == TextureFormat::Clut16 || tex.format == TextureFormat::Clut32) {
+            const std::uint32_t entry_bytes = tex.clut_format == 3u ? 4u : 2u;
+            const std::uint32_t base_bytes = ((tex.clut_format_word >> 16u) & 0x1Fu) * 16u * entry_bytes;
+            const std::uint32_t bytes = std::min(tex.clut_load_bytes + base_bytes, tex.clut_max_bytes);
+            const auto *palette = bytes == 0u ? nullptr : memory.raw_pointer(tex.clut_address & 0x0FFFFFF0u, bytes);
+            mix(tex.clut_format_word);
+            mix(bytes);
+            if (palette != nullptr && bytes > 0u) {
+                mix(xxh32(palette, bytes, 0xC0108888u));
             }
         }
-        if (idx != SIZE_MAX) break;
-    }
-    if (idx == SIZE_MAX && tex.height == 512u) idx = find_tall_texture(memory, tex);
-    if (idx == SIZE_MAX) {
-        std::string full_key, ignore_addr_key, data_hash_key, clut_data_key;
-        compute_texture_pack_keys(memory, tex, full_key, ignore_addr_key, data_hash_key, clut_data_key);
-        for (const std::string *key : {&full_key, &ignore_addr_key, &clut_data_key, &data_hash_key}) {
-            if (const auto it = hash_map_.find(*key); it != hash_map_.end()) {
-                idx = it->second;
-                break;
-            }
+        if (const auto it = lookup_cache_.find(cache_key); it != lookup_cache_.end()) {
+            idx = it->second;
+            cache_hit = true;
+            if (idx == SIZE_MAX) return nullptr;
         }
     }
-    if (idx == SIZE_MAX) return nullptr;
+
+    if (!cache_hit) {
+        for (const bool reduced : {true, false}) {
+            for (const auto &key : replacement_keys(memory, tex, reduced)) {
+                if (const auto it = hash_map_.find(key); it != hash_map_.end()) {
+                    idx = it->second;
+                    break;
+                }
+            }
+            if (idx != SIZE_MAX) break;
+        }
+        if (idx == SIZE_MAX && tex.height == 512u) idx = find_tall_texture(memory, tex);
+        if (idx == SIZE_MAX) {
+            std::string full_key, ignore_addr_key, data_hash_key, clut_data_key;
+            compute_texture_pack_keys(memory, tex, full_key, ignore_addr_key, data_hash_key, clut_data_key);
+            for (const std::string *key : {&full_key, &ignore_addr_key, &clut_data_key, &data_hash_key}) {
+                if (const auto it = hash_map_.find(*key); it != hash_map_.end()) {
+                    idx = it->second;
+                    break;
+                }
+            }
+        }
+        if (hint_key != 0u) {
+            if (lookup_cache_.size() >= 8192u) lookup_cache_.clear();
+            lookup_cache_.emplace(cache_key, idx);
+        }
+        if (idx == SIZE_MAX) return nullptr;
+    }
 
     std::lock_guard<std::mutex> lock(mutex_);
     if (idx >= entries_.size()) return nullptr;

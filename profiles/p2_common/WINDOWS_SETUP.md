@@ -107,3 +107,39 @@ The reference matched PSPDecrypt byte for byte on the tested encrypted
 North American Innocent Sin (ULUS-10584) and Japanese Eternal Punishment
 (ULJM-06081) dumps. An English-patched Eternal Punishment dump was also
 tested and its plaintext executable was preserved.
+
+## Installing HD texture packs manually
+
+If a download times out (for example MEGA for Eternal Punishment HD v0.50), you
+can install a pre-downloaded PPSSPP pack with **no rebuild required**:
+
+1. Download the pack ZIP or extract its folder (containing `textures.ini` and PNG files).
+2. In `Persona2Recompiler.exe`, select your built game under **Installed games**
+   and choose **Tools → Install HD texture pack (ZIP / folder)...**.
+3. Alternatively, copy the files directly into:
+   - `<your-build>\build\bin\textures\<DISC_ID>\` (e.g. `NPJH50581`, `ULUS10584`, `ULES01557`), **or**
+   - `%USERPROFILE%\Documents\Persona2\textures\<DISC_ID>\`.
+4. Press **F1** in-game and ensure **HD Textures** is set to **On**.
+
+CLI equivalent:
+
+```powershell
+python profiles\p2_common\tools\p2_mods.py --game-dir "<build>\build\bin\game" install-pack --archive "C:\path\to\pack.zip"
+```
+
+## Build-time code mods (`p2mod.json`)
+
+See [MODDING.md](MODDING.md) for the opt-in C++ code mod loader specification
+(**Tools → Select code mods folder...** or `--code-mods`). Only use mods from
+trusted authors.
+
+## Windows Defender false positives
+
+Release executables (`Persona2Recompiler.exe`, `DiscInspector.exe`) are
+unsigned open-source binaries compiled on GitHub Actions, which can occasionally
+trigger heuristic detections in Microsoft Defender. Before running any release:
+
+- Verify the ZIP checksum against the published `.sha256` file:
+  `Get-FileHash .\Persona2-PSP-Recompiler-v1.2.1-win64.zip -Algorithm SHA256`
+- You can inspect and compile the launcher yourself from `source/profiles/p2_common/tools/SetupLauncher.cs` using the built-in .NET Framework `csc.exe`.
+- If Defender quarantines a verified release, you can submit the file as a false positive to [Microsoft Security Intelligence](https://www.microsoft.com/en-us/wdsi/filesubmission).

@@ -39,6 +39,29 @@ int main() {
     expect(mapped_textures("Persona 2: Innocent Sin", "ULUS10584"), 1u, "USA pack folder is read");
     expect(mapped_textures("Persona 2: Innocent Sin", "ULES01557"), 1u, "European pack folder is read");
     expect(mapped_textures("Persona 2: Eternal Punishment", "ULES01557"), 0u, "other title ignores the European pack");
+
+    // Verify manual-hd mod folder discovery and cached miss path with hint_key.
+    {
+        const fs::path manual = root / "mods" / "manual-hd";
+        fs::create_directories(manual);
+        std::ofstream(manual / "0123456789abcdef01234567.png") << "synthetic";
+        p2_psp::gpu::TexturePackManager manager;
+        manager.initialize("Persona 2: Eternal Punishment", root / "mods");
+        expect(manager.entry_count(), 1u, "manual-hd mod folder is loaded");
+        psprecomp::GuestMemory mem;
+        p2_psp::gpu::TextureState tex{};
+        tex.enabled = true;
+        tex.address = 0x08001000u;
+        tex.width = 16u;
+        tex.height = 16u;
+        tex.buffer_width = 16u;
+        tex.format = p2_psp::gpu::TextureFormat::Rgba8888;
+        std::uint64_t pack_id = 0u;
+        const auto *first = manager.lookup_or_queue(mem, tex, pack_id, 0x123456789ABCDEF0ull);
+        const auto *second = manager.lookup_or_queue(mem, tex, pack_id, 0x123456789ABCDEF0ull);
+        expect((first == nullptr && second == nullptr) ? 1u : 0u, 1u, "lookup_or_queue hint_key miss caches cleanly");
+        manager.shutdown();
+    }
     fs::current_path(previous);
     fs::remove_all(root);
     return failures;

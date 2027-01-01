@@ -268,6 +268,59 @@ def stage_textures(source: Path, destination: Path, mod_id: str) -> None:
         raise ValueError(f"{mod_id} contains no supported textures.")
 
 
+def install_manual_texture_pack(source: Path, game_dir: Path, disc_id: str | None = None) -> tuple[Path, int]:
+    """Install a user-supplied PPSSPP texture pack (.zip or folder) into <exe_dir>/textures/<DISC_ID>/."""
+    resolved_src = source.resolve(strict=True)
+    if not disc_id and (game_dir / "disc.iso").is_file():
+        from prepare_p2_iso import iso_disc_id
+        disc_id = iso_disc_id(game_dir / "disc.iso")
+    exe_dir = game_dir.parent
+    textures_root = exe_dir / "textures"
+    dest_dir = textures_root / (disc_id.replace("-", "").upper() if disc_id else "manual")
+
+    with tempfile.TemporaryDirectory(prefix=".manual-hd-", dir=exe_dir) as temporary:
+        work = Path(temporary)
+        if resolved_src.is_dir():
+            extracted = resolved_src
+        elif resolved_src.suffix.lower() == ".zip":
+            extracted = work / "extracted"
+            extract_archive(resolved_src, extracted)
+        else:
+            raise ValueError("Select a PPSSPP texture pack .zip file or extracted folder.")
+
+        norm_disc = disc_id.replace("-", "").upper() if disc_id else ""
+        pack_dir: Path | None = None
+        if norm_disc:
+            matches = sorted(p for p in extracted.rglob("*") if p.is_dir() and p.name.upper() == norm_disc)
+            if matches:
+                pack_dir = matches[0]
+        if pack_dir is None:
+            ini_dirs = sorted({p.parent for p in extracted.rglob("textures.ini")})
+            if len(ini_dirs) == 1:
+                pack_dir = ini_dirs[0]
+            elif len(ini_dirs) > 1:
+                # Prefer root textures.ini if present.
+                pack_dir = extracted if (extracted / "textures.ini").is_file() else ini_dirs[0]
+            else:
+                pack_dir = extracted
+
+        count = 0
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        for path in pack_dir.rglob("*"):
+            if not path.is_file() or path.is_symlink():
+                continue
+            if path.suffix.lower() not in IMAGE_EXTENSIONS and path.name.lower() != "textures.ini":
+                continue
+            rel = path.relative_to(pack_dir)
+            target = dest_dir / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+            count += path.suffix.lower() in IMAGE_EXTENSIONS
+        if not count:
+            raise ValueError("No PNG/JPG/BMP texture images were found in the selected pack.")
+    return dest_dir, count
+
+
 def install_mod(mod_id: str, game_dir: Path, variant: str | None = None, source: Path | None = None) -> None:
     mod = MODS[mod_id]
     if not (game_dir / "disc.iso").is_file():
@@ -467,6 +520,9 @@ def main() -> int:
     install.add_argument("mod_id", choices=MODS)
     install.add_argument("--archive", type=Path, help="Use a previously downloaded archive or a PPSSPP pack folder")
     install.add_argument("--variant", help="Exact relative path printed when an archive contains multiple variants")
+    install_pack = commands.add_parser("install-pack", help="Manually install a local PPSSPP texture pack (.zip or folder)")
+    install_pack.add_argument("--archive", type=Path, required=True, help="Path to local PPSSPP pack .zip or folder")
+    install_pack.add_argument("--disc-id", help="Optional disc ID folder name (e.g. NPJH50581, ULUS10584)")
     remove = commands.add_parser("remove")
     remove.add_argument("mod_id", choices=MODS)
     args = parser.parse_args()
@@ -477,6 +533,16 @@ def main() -> int:
         for key, mod in MODS.items():
             print(f"{key:10s} {mod.profile.upper()}  {mod.title}")
         return 0
+    if args.command == "install-pack":
+        if not args.game_dir:
+            parser.error("install-pack requires --game-dir")
+        try:
+            dest, count = install_manual_texture_pack(args.archive, args.game_dir.resolve(), args.disc_id)
+            print(f"Installed {count} textures into {dest}")
+            return 0
+        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
     mod = MODS[args.mod_id]
     game_dir = (args.game_dir or ROOT / "profiles" / mod.profile / "game").resolve()
     try:

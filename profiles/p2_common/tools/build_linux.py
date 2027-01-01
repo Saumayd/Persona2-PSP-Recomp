@@ -18,6 +18,7 @@ import tempfile
 from types import SimpleNamespace
 import urllib.parse
 
+import p2_mod_loader
 import p2_mods
 import prepare_p2_iso as prep
 from setup_build import (
@@ -308,8 +309,13 @@ def build(args):
     if built_sdl3:
         print(f"Using cached SDL3 from source: {sdl3_dir}", flush=True)
     py_script = getattr(args, "python_decrypt_script", None)
+    code_mods_dir = getattr(args, "code_mods", None)
+    active_mods = p2_mod_loader.discover_mods(code_mods_dir, profile, disc) if code_mods_dir else []
     digest = prep.sha256_file(dump)
     identity = compute_install_id(digest, options, py_script)
+    if active_mods:
+        mods_digest = p2_mod_loader.compute_mods_digest(active_mods)
+        identity = hashlib.sha256(f"{identity}|mods|{mods_digest}".encode()).hexdigest()[:16]
     install = work_root / f"{profile}-{identity}"
     install.mkdir(parents=True, exist_ok=True)
     with (install / ".build.lock").open("a") as lock:
@@ -324,6 +330,7 @@ def build(args):
         build_args.digest = digest
         build_args.work = work_root
         build_args.sdl3_dir = sdl3_dir
+        build_args.active_code_mods = active_mods
         return build_install(build_args, dump, profile, install)
 
 
@@ -402,8 +409,8 @@ def build_install(args, dump: Path, profile: str, install: Path) -> Path:
         _prepare_game_dir(args, dump, profile, game, work_root, options)
     if args.saves:
         import_player_saves(args.saves.resolve(strict=True), game / "ms0/PSP/SAVEDATA", profile, None)
-    if options:
-        install_visuals(SimpleNamespace(work=work_root), options, game)
+    if options or getattr(args, "hd_pack", None):
+        install_visuals(SimpleNamespace(work=work_root, hd_pack=getattr(args, "hd_pack", None)), options, game)
 
     common = ["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
               "-DPSPRECOMP_BUILD_RECOMPILER_GUI=OFF", "-DPSPRECOMP_BUILD_TESTS=OFF",
@@ -425,6 +432,11 @@ def build_install(args, dump: Path, profile: str, install: Path) -> Path:
                 raise ValueError("PSP recompilation did not produce a registry.")
             stage.rename(generated)
 
+    code_mods = getattr(args, "active_code_mods", []) or []
+    if code_mods:
+        progress(62, f"Applying {len(code_mods)} build-time code mod(s)")
+        generated = p2_mod_loader.stage_modded_generated(generated, install / "generated-modded", code_mods)
+
     progress(66, "Building the Linux game")
     sdl_flags: list[str] = []
     sdl3_dir = getattr(args, "sdl3_dir", None)
@@ -437,8 +449,10 @@ def build_install(args, dump: Path, profile: str, install: Path) -> Path:
             sdl_flags.append(f"-DCMAKE_PREFIX_PATH={prefix_dir}")
             if not str(lib_dir).startswith("/usr/"):
                 sdl_flags.append(f"-DCMAKE_BUILD_RPATH={lib_dir}")
+    opt_override = getattr(args, "opt_level", None)
+    opt_level = opt_override if opt_override is not None else ("1" if profile == "p2ep" else "0")
     run(["cmake", "-S", SOURCE, "-B", build_dir, *common, f"-DPSPRECOMP_PROFILE={profile}",
-         f"-D{profile.upper()}_GENERATED_DIR={generated}", *sdl_flags, "-DPSPRECOMP_GENERATED_OPT_LEVEL=0",
+         f"-D{profile.upper()}_GENERATED_DIR={generated}", *sdl_flags, f"-DPSPRECOMP_GENERATED_OPT_LEVEL={opt_level}",
          "-DPSPRECOMP_AOT_PRODUCTION_FASTPATHS=ON", "-DP2_REQUIRE_DESKTOP_MEDIA=ON"])
     run(["cmake", "--build", build_dir, "--target", "Yakumo", "-j", args.jobs])
     exe = bin_dir / profile
@@ -477,6 +491,9 @@ def main() -> int:
     parser.add_argument("--pspdecrypt", type=Path, help="Native PSPDecrypt executable, if outside PATH")
     parser.add_argument("--python-decrypt-script", type=Path, help="Trusted local Python EBOOT decryptor (.py)")
     parser.add_argument("--python-decrypt-interpreter", type=Path, help="Python interpreter for --python-decrypt-script")
+    parser.add_argument("--hd-pack", type=Path, help="Local PPSSPP HD texture pack (.zip or folder)")
+    parser.add_argument("--code-mods", type=Path, help="Optional folder containing p2mod.json code mods (trusted local C++)")
+    parser.add_argument("--opt-level", choices=("0", "1", "2"), help="Override generated C++ optimization level")
     parser.add_argument("--sdl3-dir", type=Path, help="Optional folder containing SDL3Config.cmake")
     parser.add_argument(
         "--no-sdl3-fallback",

@@ -10,6 +10,14 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 
+[assembly: AssemblyTitle("Persona 2 PSP Recompiler")]
+[assembly: AssemblyDescription("Open-source launcher that builds native Windows ports of Persona 2 (PSP) from user-supplied ISO dumps.")]
+[assembly: AssemblyCompany("Persona2-PSP-Recomp Contributors")]
+[assembly: AssemblyProduct("Persona 2 PSP Recompiler")]
+[assembly: AssemblyCopyright("MIT License - Persona2-PSP-Recomp Contributors")]
+[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyFileVersion("1.2.1.0")]
+
 internal sealed class SetupLauncher : Form
 {
     private static readonly string Package = AppDomain.CurrentDomain.BaseDirectory;
@@ -50,6 +58,7 @@ internal sealed class SetupLauncher : Form
     private string decryptScript = "";
     private string decryptPython = "";
     private string psxBin = "";
+    private string codeModsDir = "";
     private readonly ComboBox gameList = new ComboBox();
     private readonly TextBox log = new TextBox();
     private readonly Label status = new Label();
@@ -256,7 +265,7 @@ internal sealed class SetupLauncher : Form
         ConfigureButton(play, "Play", 72, false);
         ConfigureButton(video, "Video test", 90, false);
         ConfigureButton(savesMenuBtn, "Saves \u25BE", 84, false);
-        ConfigureButton(shortcutBtn, "Shortcut", 84, false);
+        ConfigureButton(shortcutBtn, "Tools \u25BE", 84, false);
         ConfigureButton(folder, "Open folder", 102, false);
         video.Click += delegate {
             var options = new ContextMenuStrip();
@@ -265,7 +274,7 @@ internal sealed class SetupLauncher : Form
             options.Show(video, 0, video.Height);
         };
         savesMenuBtn.Click += delegate { ShowSavesMenu(); };
-        shortcutBtn.Click += delegate { CreateDesktopShortcut(); };
+        shortcutBtn.Click += delegate { ShowToolsMenu(); };
         actions.Controls.AddRange(new Control[] { build, play, video, savesMenuBtn, shortcutBtn, folder });
         build.Click += StartBuild;
         play.Click += delegate { OpenBuild(true); };
@@ -595,6 +604,7 @@ internal sealed class SetupLauncher : Form
             Quote(Bootstrap) + " -Dump " + Quote(dump.Text);
         if (saves.Text.Length != 0) arguments += " -Saves " + Quote(saves.Text);
         if (selected.Contains("uncensored")) arguments += " -PsxBin " + Quote(psxBin);
+        if (codeModsDir.Length != 0) arguments += " -CodeMods " + Quote(codeModsDir);
         if (decryptScript.Length != 0)
             arguments += " -PythonDecryptScript " + Quote(decryptScript) + " -PythonDecryptInterpreter " + Quote(decryptPython);
         if (selected.Count != 0) arguments += " -Patches " + Quote(string.Join(",", selected.ToArray()));
@@ -811,8 +821,118 @@ internal sealed class SetupLauncher : Form
         bool idle = worker == null;
         bool hasGame = SelectedGame() != null;
         gameList.Enabled = idle && gameList.Items.Count > 0;
-        play.Enabled = video.Enabled = savesMenuBtn.Enabled = shortcutBtn.Enabled = idle && hasGame;
+        play.Enabled = video.Enabled = savesMenuBtn.Enabled = idle && hasGame;
+        shortcutBtn.Enabled = idle;
         folder.Enabled = !idle || hasGame;
+    }
+
+    private void ShowToolsMenu()
+    {
+        bool hasGame = SelectedGame() != null;
+        var menu = new ContextMenuStrip();
+        var shortcutItem = menu.Items.Add("Create Desktop shortcut", null, delegate { CreateDesktopShortcut(); });
+        shortcutItem.Enabled = hasGame;
+        menu.Items.Add(new ToolStripSeparator());
+        var installZip = menu.Items.Add("Install HD texture pack (ZIP)...", null, delegate { InstallManualHdPack(false); });
+        installZip.Enabled = hasGame;
+        var installDir = menu.Items.Add("Install HD texture pack (folder)...", null, delegate { InstallManualHdPack(true); });
+        installDir.Enabled = hasGame;
+        menu.Items.Add(new ToolStripSeparator());
+        string modLabel = codeModsDir.Length == 0
+            ? "Select code mods folder (build-time C++)..."
+            : "Code mods: " + Path.GetFileName(codeModsDir) + " (change...)";
+        menu.Items.Add(modLabel, null, delegate { ChooseCodeMods(); });
+        if (codeModsDir.Length != 0)
+            menu.Items.Add("Clear code mods", null, delegate { codeModsDir = ""; status.Text = "Code mods cleared."; });
+        menu.Show(shortcutBtn, 0, shortcutBtn.Height);
+    }
+
+    private void ChooseCodeMods()
+    {
+        var ok = MessageBox.Show(this,
+            "Build-time code mods compile arbitrary C/C++ directly into your game executable.\n" +
+            "Only enable p2mod.json mods from authors whose code you trust.\n\nSelect a code mods folder?",
+            "Trusted code mods", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+        if (ok != DialogResult.Yes) return;
+        using (var dialog = new FolderBrowserDialog { Description = "Choose a CodeMods folder (or a single mod folder containing p2mod.json).", ShowNewFolderButton = false })
+        {
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            codeModsDir = dialog.SelectedPath;
+            status.Text = "Code mods selected: " + Path.GetFileName(codeModsDir) + " (applied on next Build game).";
+        }
+    }
+
+    private void InstallManualHdPack(bool isFolder)
+    {
+        string exe = SelectedGame();
+        if (exe == null) { status.Text = "Build a game first before installing a texture pack."; return; }
+        string chosen = "";
+        if (isFolder)
+        {
+            using (var dialog = new FolderBrowserDialog { Description = "Choose an extracted PPSSPP HD texture pack folder (containing textures.ini or PNG files).", ShowNewFolderButton = false })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                chosen = dialog.SelectedPath;
+            }
+        }
+        else
+        {
+            using (var dialog = new OpenFileDialog { Title = "Choose a PPSSPP HD texture pack ZIP", Filter = "ZIP archive (*.zip)|*.zip" })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                chosen = dialog.FileName;
+            }
+        }
+        string python = FindPythonForTools();
+        if (python == null)
+        {
+            status.Text = "Run Build game once first (or install Python) to import texture pack ZIPs.";
+            return;
+        }
+        string script = Path.Combine(Source, "profiles", "p2_common", "tools", "p2_mods.py");
+        string gameDir = Path.Combine(Path.GetDirectoryName(exe), "game");
+        try
+        {
+            status.Text = "Installing HD texture pack...";
+            using (Process p = Process.Start(Command(python, Quote(script) + " --game-dir " + Quote(gameDir) + " install-pack --archive " + Quote(chosen))))
+            {
+                string stdout = p.StandardOutput.ReadToEnd().Trim();
+                string stderr = p.StandardError.ReadToEnd().Trim();
+                p.WaitForExit();
+                status.Text = p.ExitCode == 0
+                    ? (stdout.Length > 0 ? stdout : "HD texture pack installed. Enable HD Textures in F1.")
+                    : ("Pack install failed: " + (stderr.Length > 0 ? stderr : stdout));
+            }
+        }
+        catch (Exception exc) { status.Text = "Pack install failed: " + exc.Message; }
+    }
+
+    private static string FindPythonForTools()
+    {
+        string tcRoot = Path.Combine(Work, "Toolchain");
+        if (Directory.Exists(tcRoot))
+        {
+            foreach (string dir in Directory.GetDirectories(tcRoot))
+            {
+                string candidate = Path.Combine(dir, "ucrt64", "bin", "python.exe");
+                if (File.Exists(candidate)) return candidate;
+            }
+        }
+        if (File.Exists(@"C:\msys64\ucrt64\bin\python.exe")) return @"C:\msys64\ucrt64\bin\python.exe";
+        foreach (string name in new[] { "python.exe", "python3.exe" })
+        {
+            string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+            foreach (string entry in pathEnv.Split(Path.PathSeparator))
+            {
+                try
+                {
+                    string p = Path.Combine(entry.Trim(), name);
+                    if (File.Exists(p)) return p;
+                }
+                catch (ArgumentException) { }
+            }
+        }
+        return null;
     }
 
     private string SelectedGame()

@@ -17,6 +17,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+import p2_mod_loader
 import p2_mods
 import prepare_p2_iso as prep
 
@@ -168,6 +169,8 @@ def verified_download(cache: Path, key: str, name: str) -> Path:
 
 
 def download_mega_pack(entry: dict, path: Path):
+    import time as _time
+
     try:
         from Crypto.Cipher import AES
     except ImportError as exc:
@@ -176,25 +179,49 @@ def download_mega_pack(entry: dict, path: Path):
         ) from exc
     # MEGA puts the public file key and IV in the author link fragment.
     raw = base64.urlsafe_b64decode(entry["mega_key"] + "=")
-    cipher = AES.new(bytes(a ^ b for a, b in zip(raw[:16], raw[16:])), AES.MODE_CTR, nonce=raw[16:24])
-    body = json.dumps([{"a": "g", "g": 1, "ssl": 2, "p": entry["mega_id"]}]).encode()
-    with response("https://g.api.mega.co.nz/cs?id=2172", request_data=body) as result:
-        record = json.loads(result.read(65536))[0]
-    if not isinstance(record, dict) or record.get("s") != entry["size"]:
-        raise ValueError("The author's HD texture archive is unavailable or has changed.")
-    address = urllib.parse.urlsplit(record["g"])
-    hostname = address.hostname or ""
-    if address.scheme != "https" or not hostname.endswith((".mega.co.nz", ".mega.nz")):
-        raise ValueError("Unexpected HD texture download host.")
-    total = 0
-    with response(address.geturl()) as stream, path.open("wb") as destination:
-        while data := stream.read(1024 * 1024):
-            total += len(data)
-            if total > entry["size"]:
-                raise ValueError("The HD texture download exceeds the expected size.")
-            destination.write(cipher.decrypt(data))
-    if total != entry["size"]:
-        raise ValueError("The HD texture download was incomplete.")
+    key_bytes = bytes(a ^ b for a, b in zip(raw[:16], raw[16:]))
+    nonce = raw[16:24]
+    last_exc: Exception | None = None
+    for attempt in range(1, 4):
+        try:
+            cipher = AES.new(key_bytes, AES.MODE_CTR, nonce=nonce)
+            body = json.dumps([{"a": "g", "g": 1, "ssl": 2, "p": entry["mega_id"]}]).encode()
+            with response("https://g.api.mega.co.nz/cs?id=2172", request_data=body) as result:
+                record = json.loads(result.read(65536))[0]
+            if not isinstance(record, dict) or record.get("s") != entry["size"]:
+                raise ValueError("The author's HD texture archive is unavailable or has changed.")
+            address = urllib.parse.urlsplit(record["g"])
+            hostname = address.hostname or ""
+            if address.scheme != "https" or not hostname.endswith((".mega.co.nz", ".mega.nz")):
+                raise ValueError("Unexpected HD texture download host.")
+            total = 0
+            last_report = 0
+            total_mb = entry["size"] / (1024 * 1024)
+            req_headers = {"User-Agent": "Persona2Recompiler/1.2.1"}
+            with p2_mods.urlopen(address.geturl(), headers=req_headers, timeout=180) as stream, path.open("wb") as destination:
+                while data := stream.read(1024 * 1024):
+                    total += len(data)
+                    if total > entry["size"]:
+                        raise ValueError("The HD texture download exceeds the expected size.")
+                    destination.write(cipher.decrypt(data))
+                    if total - last_report >= 8 * 1024 * 1024 or total == entry["size"]:
+                        last_report = total
+                        pct = min(99, int(total * 100 / entry["size"]))
+                        print(f"##dl|Downloading EP HD textures|{total / (1024 * 1024):.1f} MB / {total_mb:.1f} MB ({pct}%)|{pct}", flush=True)
+            if total != entry["size"]:
+                raise ValueError("The HD texture download was incomplete.")
+            return
+        except (OSError, ValueError, RuntimeError) as exc:
+            last_exc = exc
+            if path.exists():
+                path.unlink()
+            if attempt < 3:
+                print(f"EP HD texture download interrupted ({exc}); retrying ({attempt}/3)...", flush=True)
+                _time.sleep(2 * attempt)
+    raise ValueError(
+        f"EP HD texture download timed out or failed ({last_exc}). "
+        f"Download it manually from {p2_mods.EP_PACK}, then use Tools -> Install HD texture pack (or --hd-pack)."
+    ) from last_exc
 
 
 def prepare_game(args, profile: str, options: set[str], game: Path, digest: str, quests: Path | None):
@@ -274,8 +301,13 @@ def prepare_game(args, profile: str, options: set[str], game: Path, digest: str,
 
 
 def install_visuals(args, options: set[str], game: Path) -> None:
+    hd_pack = getattr(args, "hd_pack", None)
+    if hd_pack:
+        progress(42, "Installing local PPSSPP HD texture pack")
+        dest, count = p2_mods.install_manual_texture_pack(Path(hd_pack), game)
+        print(f"Installed {count} manual HD textures into {dest}", flush=True)
     selected = [BASE_MODS[item] for item in BASE_MODS if item in options]
-    if "ep-hd" in options:
+    if "ep-hd" in options and not hd_pack:
         progress(43, "Downloading the author's Eternal Punishment HD texture pack")
         if not (game / "mods/ep-ppsspp").is_dir():
             archive = verified_download(args.work / "Downloads", "ep_hd", "p2ep_hd_v050.zip")
@@ -349,6 +381,10 @@ def build_game(args, profile: str, install: Path, game: Path) -> Path:
     env = dict(os.environ)
     env["PATH"] = str(args.ucrt / "bin") + os.pathsep + env["PATH"]
     generated = generate_game(args, install, game)
+    code_mods = getattr(args, "active_code_mods", []) or []
+    if code_mods:
+        progress(62, f"Applying {len(code_mods)} build-time code mod(s)")
+        generated = p2_mod_loader.stage_modded_generated(generated, install / "generated-modded", code_mods)
     build = install / "build"
     common = ["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_MAKE_PROGRAM={args.ninja.as_posix()}",
               f"-DCMAKE_C_COMPILER={(args.ucrt / 'bin/gcc.exe').as_posix()}",
@@ -356,12 +392,15 @@ def build_game(args, profile: str, install: Path, game: Path) -> Path:
               "-DPSPRECOMP_BUILD_RECOMPILER_GUI=OFF", "-DPSPRECOMP_BUILD_TESTS=OFF",
               "-DPSPRECOMP_BUILD_PROFILE_TESTS=OFF"]
     dxc = args.dxc.as_posix() if args.dxc else "P2_DXC-NOTFOUND"
+    opt_override = getattr(args, "opt_level", None)
+    # p2is promotes 22 profiled hot units to -O2 at level 0; p2ep lacks a hot list so default to -O1.
+    opt_level = opt_override if opt_override is not None else ("1" if profile == "p2ep" else "0")
     progress(66, "Building the Windows game. The first build can take several minutes.")
     configure_build(args.cmake, build, [*common, f"-DPSPRECOMP_PROFILE={profile}",
          f"-D{profile.upper()}_GENERATED_DIR={generated.as_posix()}",
          f"-DCMAKE_PREFIX_PATH={args.ucrt.as_posix()}", f"-DSDL3_DIR={args.sdl.as_posix()}",
          f"-DP2_DXC={dxc}", "-DPSPRECOMP_GENERATED_JOBS=2",
-         "-DPSPRECOMP_GENERATED_OPT_LEVEL=0", "-DPSPRECOMP_AOT_PRODUCTION_FASTPATHS=ON"], env=env)
+         f"-DPSPRECOMP_GENERATED_OPT_LEVEL={opt_level}", "-DPSPRECOMP_AOT_PRODUCTION_FASTPATHS=ON"], env=env)
     run([args.cmake, "--build", build, "--target", "Yakumo", "-j2"], env=env)
     exe = build / "bin" / (profile + ".exe")
     config_dir = exe.parent / "configs"
@@ -391,6 +430,9 @@ def main() -> int:
     parser.add_argument("--xdelta", type=Path)
     parser.add_argument("--patches", default="")
     parser.add_argument("--psx-bin", type=Path)
+    parser.add_argument("--hd-pack", type=Path, help="Local PPSSPP HD texture pack (.zip or folder)")
+    parser.add_argument("--code-mods", type=Path, help="Optional folder containing p2mod.json code mods (trusted local C++)")
+    parser.add_argument("--opt-level", choices=("0", "1", "2"), help="Override generated C++ optimization level")
     args = parser.parse_args()
     try:
         args.dump = args.dump.resolve(strict=True)
@@ -423,6 +465,10 @@ def main() -> int:
                 raise ValueError("Select your original Japanese Innocent Sin PS1 BIN (SLPS-02100).")
             args.psx_bin = args.psx_bin.resolve(strict=True)
         quests = find_quests(args.dump, args.saves) if "theatre" in options else None
+        active_mods = p2_mod_loader.discover_mods(args.code_mods, profile, disc) if args.code_mods else []
+        args.active_code_mods = active_mods
+        if active_mods:
+            print("Enabled code mods: " + ", ".join(f"{m.mod_id} ({m.version})" for m in active_mods), flush=True)
         digest = prep.sha256_file(args.dump)
         identity = hashlib.sha256((digest + "|" + ",".join(sorted(options)) + "|" +
                                   ("|".join(prep.sha256_file(quests / name) for name in QUEST_FILES)
@@ -431,6 +477,9 @@ def main() -> int:
             identity = hashlib.sha256(f"{identity}|{SOURCES['is_french']['sha256']}".encode()).hexdigest()[:16]
             if "is-hd" in options:
                 identity = hashlib.sha256(f"{identity}|{SOURCES['is_hd_fr']['sha256']}".encode()).hexdigest()[:16]
+        if active_mods:
+            mods_digest = p2_mod_loader.compute_mods_digest(active_mods)
+            identity = hashlib.sha256(f"{identity}|mods|{mods_digest}".encode()).hexdigest()[:16]
         if args.python_decrypt_script:
             script_digest = prep.sha256_file(args.python_decrypt_script)
             identity = hashlib.sha256(f"{identity}|python|{script_digest}".encode()).hexdigest()[:16]

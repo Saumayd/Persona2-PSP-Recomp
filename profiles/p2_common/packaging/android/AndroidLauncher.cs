@@ -3,10 +3,19 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
+
+[assembly: AssemblyTitle("Persona 2 PSP Android Recompiler")]
+[assembly: AssemblyDescription("Open-source Windows launcher that builds ARM64 Android APKs of Persona 2 (PSP) from user-supplied ISO dumps.")]
+[assembly: AssemblyCompany("Persona2-PSP-Recomp Contributors")]
+[assembly: AssemblyProduct("Persona 2 PSP Android Recompiler")]
+[assembly: AssemblyCopyright("MIT License - Persona2-PSP-Recomp Contributors")]
+[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyFileVersion("1.2.1.0")]
 
 internal sealed class AndroidLauncher : Form
 {

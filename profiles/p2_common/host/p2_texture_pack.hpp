@@ -41,8 +41,10 @@ public:
 
     // Computes a stable PSP texture signature and looks up an HD replacement.
     // The returned image is owned by the manager and stays valid until shutdown.
+    // Passing a precomputed `hint_key` (from texture_key) enables O(1) lookup caching
+    // so repeated draws avoid re-hashing texture bytes and 512-line tall textures.
     const HdTextureImage *lookup_or_queue(const GuestMemory &memory, const TextureState &tex,
-        std::uint64_t &out_pack_id);
+        std::uint64_t &out_pack_id, std::uint64_t hint_key = 0u);
 
     // Dumps decoded base texture once per session when P2_DUMP_TEXTURES=1.
     void maybe_dump_texture(const GuestMemory &memory, const TextureState &tex, const std::uint32_t *rgba);
@@ -77,6 +79,7 @@ private:
     std::vector<PackEntry> entries_;
     std::unordered_set<std::string> dumped_keys_;
     std::unordered_map<std::string, std::size_t> tall_cache_; // texture content -> entry (SIZE_MAX: none)
+    std::unordered_map<std::uint64_t, std::size_t> lookup_cache_; // hint_key+clut -> entry (SIZE_MAX: miss)
 
     std::mutex mutex_;
     std::condition_variable cv_;
