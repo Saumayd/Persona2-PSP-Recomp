@@ -1,0 +1,233 @@
+#version 450
+
+// Single-source hierarchical optical flow compute shader for FSR 3.1-style frame generation.
+// Compiled to SPIR-V (SDL3 GPU Vulkan/D3D12) and to HLSL cs_5_0 via spirv-cross (D3D11).
+//
+// SDL3 GPU compute descriptor set layout:
+//   set = 0: sampled textures (tex_curr, tex_prev, tex_aux, tex_mask)
+//   set = 1: storage image (out_flow)
+//   set = 2: uniform buffer (FlowConstants)
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D tex_curr;
+layout(set = 0, binding = 1) uniform sampler2D tex_prev;
+layout(set = 0, binding = 2) uniform sampler2D tex_aux;
+layout(set = 0, binding = 3) uniform sampler2D tex_mask;
+
+layout(set = 1, binding = 0, rgba8) writeonly uniform image2D out_flow;
+
+layout(set = 2, binding = 0) uniform FlowConstants {
+    vec4 src_info;   // xy: 1/src_w, 1/src_h, zw: src_w, src_h
+    vec4 out_info;   // xy: dst_w, dst_h, z: flow_mode (0:coarse, 1:fine, 2:smooth), w: max_mv_uv
+    vec4 extra_info; // x: ui_mask_protect (0/1), yzw: reserved
+};
+
+// Shared-memory tile caches cut redundant global texture fetches on integrated GPUs.
+shared vec2 s_coarse_mv[10][10];
+shared vec4 s_fine_flow[10][10];
+shared float s_fine_luma[10][10];
+
+float luma(vec3 c) {
+    return dot(c, vec3(0.299, 0.587, 0.114));
+}
+
+vec3 sample_curr(vec2 uv) {
+    return textureLod(tex_curr, uv, 0.0).rgb;
+}
+
+vec3 sample_prev(vec2 uv) {
+    return textureLod(tex_prev, uv, 0.0).rgb;
+}
+
+vec4 sample_aux(vec2 uv) {
+    return textureLod(tex_aux, uv, 0.0);
+}
+
+float sample_ui_mask(vec2 uv) {
+    return (extra_info.x > 0.5) ? textureLod(tex_mask, uv, 0.0).r : 0.0;
+}
+
+vec2 encode_mv(vec2 mv_uv, float max_mv) {
+    vec2 n = clamp(mv_uv / max(max_mv, 1e-5), vec2(-1.0), vec2(1.0));
+    return sign(n) * sqrt(abs(n)) * 0.5 + 0.5;
+}
+
+vec2 decode_mv(vec2 enc, float max_mv) {
+    vec2 s = enc * 2.0 - 1.0;
+    return sign(s) * (s * s) * max_mv;
+}
+
+float patch_sad_3x3(vec2 uv_c, vec2 uv_p, vec2 step_uv) {
+    float sad = 0.0;
+    for (int oy = -1; oy <= 1; ++oy) {
+        for (int ox = -1; ox <= 1; ++ox) {
+            vec2 o = vec2(float(ox), float(oy)) * step_uv;
+            vec3 dc = abs(sample_curr(uv_c + o) - sample_prev(uv_p + o));
+            sad += dot(dc, vec3(0.30, 0.59, 0.11)) + 0.15 * max(dc.r, max(dc.g, dc.b));
+        }
+    }
+    return sad * (1.0 / 9.0);
+}
+
+vec4 compute_coarse(vec2 uv, vec2 rcp, vec2 step_c, float max_mv) {
+    if (sample_ui_mask(uv) > 0.5) {
+        float ui_sad = dot(abs(sample_curr(uv) - sample_prev(uv)), vec3(0.30, 0.59, 0.11));
+        return vec4(0.5, 0.5, 1.0, clamp(ui_sad, 0.0, 1.0));
+    }
+    vec2 patch_step = rcp * 1.5;
+    float best_sad = patch_sad_3x3(uv, uv, patch_step);
+    float zero_sad = best_sad;
+    if (zero_sad < 0.015) {
+        return vec4(0.5, 0.5, 1.0, zero_sad);
+    }
+
+    vec2 best_mv = vec2(0.0);
+    const vec2 ring1[8] = vec2[8](
+        vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0),
+        vec2( 1.0,  1.0), vec2(-1.0,  1.0), vec2( 1.0, -1.0), vec2(-1.0, -1.0));
+    const float radii[3] = float[3](1.0, 2.0, 4.0);
+    for (int ri = 0; ri < 3; ++ri) {
+        float rad = radii[ri];
+        float bias = 0.004 * rad;
+        for (int i = 0; i < 8; ++i) {
+            vec2 mv = ring1[i] * step_c * rad;
+            if (max(abs(mv.x), abs(mv.y)) > max_mv) continue;
+            float sad = patch_sad_3x3(uv, uv + mv, patch_step) + bias;
+            if (sad < best_sad) {
+                best_sad = sad;
+                best_mv = mv;
+            }
+        }
+    }
+    vec2 base_mv = best_mv;
+    for (int i = 0; i < 8; ++i) {
+        vec2 mv = base_mv + ring1[i] * step_c * 0.5;
+        if (max(abs(mv.x), abs(mv.y)) > max_mv) continue;
+        float sad = patch_sad_3x3(uv, uv + mv, patch_step) + 0.002;
+        if (sad < best_sad) {
+            best_sad = sad;
+            best_mv = mv;
+        }
+    }
+
+    float conf = clamp(1.0 - best_sad * 2.2, 0.0, 1.0);
+    return vec4(encode_mv(best_mv, max_mv), conf, clamp(zero_sad, 0.0, 1.0));
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 lid = ivec2(gl_LocalInvocationID.xy);
+    ivec2 dst_sz = ivec2(max(out_info.x, 1.0), max(out_info.y, 1.0));
+    int mode = int(round(out_info.z));
+    float max_mv = max(out_info.w, 0.045);
+    vec2 rcp = src_info.xy;
+    vec2 step_d = vec2(1.0) / vec2(dst_sz);
+    vec2 uv = (vec2(gid) + 0.5) * step_d;
+
+    if (mode == 0) {
+        if (gid.x < dst_sz.x && gid.y < dst_sz.y) {
+            imageStore(out_flow, gid, compute_coarse(uv, rcp, step_d, max_mv));
+        }
+        return;
+    }
+
+    // Cooperative 10x10 tile load (shared memory) for fine and smooth passes.
+    ivec2 tile_origin = ivec2(gl_WorkGroupID.xy) * 8 - ivec2(1);
+    uint linear_id = uint(lid.y * 8 + lid.x);
+    for (uint idx = linear_id; idx < 100u; idx += 64u) {
+        int ty = int(idx / 10u);
+        int tx = int(idx - uint(ty) * 10u);
+        vec2 tuv = clamp((vec2(tile_origin + ivec2(tx, ty)) + 0.5) * step_d, vec2(0.0), vec2(1.0));
+        vec4 af = sample_aux(tuv);
+        if (mode == 1) {
+            s_coarse_mv[ty][tx] = decode_mv(af.xy, max_mv);
+        } else {
+            s_fine_flow[ty][tx] = af;
+            s_fine_luma[ty][tx] = luma(sample_curr(tuv));
+        }
+    }
+    barrier();
+
+    if (gid.x >= dst_sz.x || gid.y >= dst_sz.y) return;
+    if (sample_ui_mask(uv) > 0.5) {
+        float ui_sad = dot(abs(sample_curr(uv) - sample_prev(uv)), vec3(0.30, 0.59, 0.11));
+        imageStore(out_flow, gid, vec4(0.5, 0.5, 1.0, clamp(ui_sad, 0.0, 1.0)));
+        return;
+    }
+
+    if (mode == 1) {
+        vec2 patch_step = rcp * 1.25;
+        float zero_sad = patch_sad_3x3(uv, uv, patch_step);
+        if (zero_sad < 0.013) {
+            imageStore(out_flow, gid, vec4(0.5, 0.5, 1.0, zero_sad));
+            return;
+        }
+        float best_sad = zero_sad;
+        vec2 best_mv = vec2(0.0);
+        int cx = lid.x + 1;
+        int cy = lid.y + 1;
+        const ivec2 offs[5] = ivec2[5](
+            ivec2(0, 0), ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+        for (int ci = 0; ci < 5; ++ci) {
+            vec2 cmv = s_coarse_mv[cy + offs[ci].y][cx + offs[ci].x];
+            float penalty = (ci == 0) ? 0.001 : 0.006;
+            float sad = patch_sad_3x3(uv, uv + cmv, patch_step) + penalty;
+            if (sad < best_sad) {
+                best_sad = sad;
+                best_mv = cmv;
+            }
+        }
+        const vec2 dirs[8] = vec2[8](
+            vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0),
+            vec2( 1.0,  1.0), vec2(-1.0,  1.0), vec2( 1.0, -1.0), vec2(-1.0, -1.0));
+        for (int rp = 0; rp < 2; ++rp) {
+            float sc = (rp == 0) ? 0.75 : 0.25;
+            vec2 base_mv = best_mv;
+            for (int i = 0; i < 8; ++i) {
+                vec2 mv = base_mv + dirs[i] * step_d * sc;
+                if (max(abs(mv.x), abs(mv.y)) > max_mv) continue;
+                float sad = patch_sad_3x3(uv, uv + mv, patch_step) + 0.001;
+                if (sad < best_sad) {
+                    best_sad = sad;
+                    best_mv = mv;
+                }
+            }
+        }
+        float gain = clamp((zero_sad - best_sad) * 8.0, 0.0, 1.0);
+        float photo = clamp(1.0 - best_sad * 2.5, 0.0, 1.0);
+        float conf = clamp(mix(photo * 0.5, photo, gain), 0.0, 1.0);
+        imageStore(out_flow, gid, vec4(encode_mv(best_mv, max_mv), conf, clamp(best_sad, 0.0, 1.0)));
+        return;
+    }
+
+    // mode == 2: Edge-aware 3x3 bilateral smoothing purely from shared memory tile!
+    int cx = lid.x + 1;
+    int cy = lid.y + 1;
+    vec4 center_raw = s_fine_flow[cy][cx];
+    vec2 c_mv = decode_mv(center_raw.xy, max_mv);
+    float c_luma = s_fine_luma[cy][cx];
+
+    vec2 acc = c_mv * (1.2 + center_raw.z);
+    float wsum = 1.2 + center_raw.z;
+    float conf_acc = center_raw.z;
+    float conf_w = 1.0;
+    for (int oy = -1; oy <= 1; ++oy) {
+        for (int ox = -1; ox <= 1; ++ox) {
+            if (ox == 0 && oy == 0) continue;
+            vec4 nr = s_fine_flow[cy + oy][cx + ox];
+            vec2 nmv = decode_mv(nr.xy, max_mv);
+            float nl = s_fine_luma[cy + oy][cx + ox];
+            float wl = exp(-abs(nl - c_luma) * 14.0);
+            float wv = exp(-length(nmv - c_mv) * 40.0);
+            float w = wl * (0.35 + 0.65 * wv) * (0.2 + nr.z);
+            acc += nmv * w;
+            wsum += w;
+            conf_acc += nr.z * wl;
+            conf_w += wl;
+        }
+    }
+    vec2 smooth_mv = acc / max(wsum, 1e-4);
+    float smooth_conf = conf_acc / max(conf_w, 1e-4);
+    imageStore(out_flow, gid, vec4(encode_mv(smooth_mv, max_mv), clamp(smooth_conf, 0.0, 1.0), center_raw.w));
+}

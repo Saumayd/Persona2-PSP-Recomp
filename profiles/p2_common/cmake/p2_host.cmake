@@ -222,6 +222,7 @@ function(p2_configure_host_target target_name)
                 "p2_ge.frag|p2_ge_frag_spv.hpp|kGeFragSpv"
                 "p2_post.vert|p2_post_vert_spv.hpp|kPostVertSpv"
                 "p2_post.frag|p2_post_frag_spv.hpp|kPostFragSpv"
+                "p2_flow.comp|p2_flow_comp_spv.hpp|kFlowCompSpv"
                 "p2_ui.vert|p2_ui_vert_spv.hpp|kUiVertSpv"
                 "p2_ui.frag|p2_ui_frag_spv.hpp|kUiFragSpv")
                 string(REPLACE "|" ";" _parts "${_pair}")
@@ -236,6 +237,38 @@ function(p2_configure_host_target target_name)
                     DEPENDS "${_src_path}"
                     COMMENT "Compiling SPIR-V shader ${_src_name} for ${target_name}")
                 list(APPEND _p2_spv_headers "${_hdr_path}")
+                # Single-source D3D11 HLSL generation via spirv-cross (eliminates hand-duplicated shaders).
+                if(WIN32 AND P2_SPIRV_CROSS AND (_src_name STREQUAL "p2_post.frag" OR _src_name STREQUAL "p2_flow.comp"))
+                    string(REGEX REPLACE "_spv\\.hpp$" "" _d3d_base "${_hdr_name}")
+                    set(_d3d_spv "${_p2_spv_dir}/${_d3d_base}_d3d11.spv")
+                    set(_d3d_hlsl "${_p2_spv_dir}/${_d3d_base}_d3d11.hlsl")
+                    set(_d3d_hdr "${_p2_spv_dir}/${_d3d_base}_hlsl.hpp")
+                    if(_src_name STREQUAL "p2_flow.comp")
+                        set(_sm 50)
+                        set(_hlsl_var "kFlowCompHlsl")
+                    else()
+                        set(_sm 40)
+                        set(_hlsl_var "kPostFragHlsl")
+                    endif()
+                    add_custom_command(
+                        OUTPUT "${_d3d_hdr}"
+                        BYPRODUCTS "${_d3d_spv}" "${_d3d_hlsl}"
+                        COMMAND "${P2_GLSLANG_VALIDATOR}" -V "${_src_path}" -o "${_d3d_spv}"
+                        COMMAND "${P2_SPIRV_CROSS}" "${_d3d_spv}" --hlsl --shader-model ${_sm} --output "${_d3d_hlsl}"
+                        COMMAND "${CMAKE_COMMAND}"
+                            "-DIN_FILE=${_d3d_hlsl}"
+                            "-DOUT_FILE=${_d3d_hdr}"
+                            "-DVAR_NAME=${_hlsl_var}"
+                            -P "${PROJECT_SOURCE_DIR}/profiles/p2_common/cmake/embed_shader_text.cmake"
+                        DEPENDS "${_src_path}" "${P2_GLSLANG_VALIDATOR}" "${P2_SPIRV_CROSS}"
+                            "${PROJECT_SOURCE_DIR}/profiles/p2_common/cmake/embed_shader_text.cmake"
+                        VERBATIM
+                        COMMENT "Generating single-source D3D11 HLSL ${_src_name} (SM ${_sm}) for ${target_name}")
+                    list(APPEND _p2_spv_headers "${_d3d_hdr}")
+                    if(_src_name STREQUAL "p2_post.frag")
+                        target_compile_definitions(${target_name} PRIVATE P2_HAS_SINGLE_SOURCE_HLSL=1)
+                    endif()
+                endif()
                 if(WIN32 AND P2_SPIRV_CROSS AND P2_DXC)
                     string(REGEX REPLACE "_spv\\.hpp$" "" _shader_name "${_hdr_name}")
                     string(REPLACE "Spv" "Dxil" _dxil_var "${_var_name}")
@@ -244,6 +277,8 @@ function(p2_configure_host_target target_name)
                     set(_hlsl "${_p2_spv_dir}/${_shader_name}.hlsl")
                     if(_src_name MATCHES "\\.vert$")
                         set(_shader_profile vs_6_0)
+                    elseif(_src_name MATCHES "\\.comp$")
+                        set(_shader_profile cs_6_0)
                     else()
                         set(_shader_profile ps_6_0)
                     endif()

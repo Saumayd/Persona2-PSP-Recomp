@@ -8,10 +8,11 @@ layout(set = 3, binding = 0) uniform GeFragConstants {
     uvec4 flags0; // x: has_tex, y: tex_func, z: alpha_from_tex, w: clear_mode
     uvec4 flags1; // x: alpha_test_enabled, y: alpha_func, z: alpha_ref, w: alpha_mask
     vec4 tex_xform;
-    uvec4 flags2; // x: SourceScale, y: double the alpha output
+    uvec4 flags2; // x: SourceScale, y: double the alpha output, z: is_ui_through (0/1), w: reserved
 };
 
 layout(location = 0) out vec4 out_target;
+layout(location = 1) out float out_ui_mask;
 
 bool alpha_passes(uint func, uint a, uint refv, uint maskv) {
     uint am = a & maskv;
@@ -30,6 +31,7 @@ bool alpha_passes(uint func, uint a, uint refv, uint maskv) {
 void main() {
     if (flags0.w != 0u) {
         out_target = in_col;
+        out_ui_mask = 0.0;
         return;
     }
 
@@ -77,4 +79,5 @@ void main() {
     if (flags2.y != 0u) out_col.a = double_alpha;
 
     out_target = clamp(out_col, 0.0, 1.0);
+    out_ui_mask = (flags2.z != 0u && out_col.a >= 0.25) ? 1.0 : 0.0;
 }

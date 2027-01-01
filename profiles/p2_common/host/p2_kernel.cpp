@@ -17,6 +17,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__linux__)
+#include <cerrno>
+#include <time.h>
 #endif
 
 namespace p2_psp {
@@ -132,6 +135,16 @@ void precise_sleep_until(std::chrono::steady_clock::time_point target) noexcept 
         }
         std::this_thread::yield();
     }
+}
+#elif defined(__linux__)
+void precise_sleep_until(std::chrono::steady_clock::time_point target) noexcept {
+    using Clock = std::chrono::steady_clock;
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(target.time_since_epoch()).count();
+    if (ns <= 0) return;
+    struct timespec ts{};
+    ts.tv_sec = static_cast<time_t>(ns / 1'000'000'000ll);
+    ts.tv_nsec = static_cast<long>(ns % 1'000'000'000ll);
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {}
 }
 #endif
 
@@ -550,7 +563,7 @@ bool Kernel::pace_to_real_time() {
             if (cur_after >= wake) break;
             const Clock::time_point target = (disp_next && *disp_next < wake) ? *disp_next : wake;
             if (target > cur_after) {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
                 precise_sleep_until(target);
 #else
                 const auto rem = target - cur_after;

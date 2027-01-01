@@ -99,7 +99,11 @@ private:
         int window_mode{0};    // 0:Windowed, 1:Borderless Fullscreen, 2:Exclusive Fullscreen
         int scaling_mode{0};   // 0:Aspect Fit, 1:Integer, 2:Stretch, 3:16:9 Fill (Crop)
         int texture_filter{4}; // 0:Nearest, 1:Linear, 2:FSR 1.0 Balanced, 3:FSR 1.0 Ultra Crisp, 4:FSR 1.0 + Quality AA
-        int aa_mode{4};        // 0:Off, 1:FXAA 3.11, 2:DLAA, 3:MLAA, 4:SMAA 1x, 5:NFAA, 6:CMAA 2.0, 7:SMAA 2x Ultra
+        int aa_mode{7};        // 0:Off, 1:FXAA 3.11, 2:DLAA, 3:MLAA, 4:SMAA 1x, 5:NFAA, 6:CMAA 2.0, 7:SMAA 2x Ultra
+        int rcas_sharpness{60}; // 0..100 (percent)
+        int aa_strength{100};  // 50..150 (percent)
+        bool ui_mask_protect{true};
+        int fg_debug{0};       // 0:Off, 1:Motion Vectors, 2:UI Mask
         int frame_gen{1};      // 0:Off, 1:FSR 3.1 Optical Flow, 2:Blend Smooth
         int framerate_mode{1}; // 0:30 FPS, 1:60 FPS, 2:120 FPS, 3:Unlocked, 4:144 FPS, 5:240 FPS, 6:Auto (Monitor Hz)
         int sim_speed_mode{0}; // 0:1.0x Normal (30 Hz), 1:Unlocked
@@ -108,7 +112,7 @@ private:
         bool swap_confirm{false}; // Swap Cross / Circle (JP <-> Western)
         int quicksave_slot{0}; // 0..9
         bool vsync{true};
-        bool show_fps_hud{true};
+        int show_fps_hud{1};   // 0:Off, 1:FPS Only, 2:FPS + Graph
         int master_volume{100};
         bool muted{false};
         bool discord_rpc{true};
@@ -120,7 +124,7 @@ private:
 #else
         int gpu_backend{1};    // Direct3D 11
 #endif
-        int internal_scale{3}; // 1..4
+        int internal_scale{3}; // 1..6
         bool hd_textures{true};
         int xbrz_scale{0};     // 0:Off, 2:2xBRZ, 3:3xBRZ, 4:4xBRZ, 5:MMPX 2x, 6:Eagle 2x, 7:HD Detail 2x
         int shader_preset{2};  // 0..8 (Off, FXAA, Persona Vibrance, CRT, Bloom, Cel Ink, LCD, Warm Film, CAS)
@@ -281,6 +285,11 @@ private:
     std::uint32_t fps_frames_{};
     std::uint32_t fps_submitted_{};
     double measured_fps_{};
+    std::array<float, 120> frame_ms_ring_{};
+    std::array<bool, 120> frame_fg_ring_{};
+    std::size_t frame_ring_idx_{0u};
+    std::size_t frame_ring_count_{0u};
+    DisplaySchedule::Time last_display_emit_{};
 
     std::mutex audio_mutex_;
     std::array<AudioRing, kAudioChannels> audio_rings_{};

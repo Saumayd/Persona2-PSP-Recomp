@@ -15,12 +15,16 @@ struct SDL_Window;
 namespace p2_psp::gpu {
 
 struct HwGpuSettings {
-    int internal_scale{3}; // 1=480x272, 2=960x544, 3=1440x816, 4=1920x1080
+    int internal_scale{3}; // 1=480x272, 2=960x544, 3=1440x816, 4=1920x1080, 5=2400x1360, 6=2880x1632
     int xbrz_scale{0};     // TextureScalerMode: 0=Off, 2=2xBRZ, 3=3xBRZ, 4=4xBRZ, 5=MMPX2x, 6=Eagle2x, 7=HD Detail 2x
     int shader_preset{2};  // 0=Off, 1=FXAA, 2=Persona Vibrance, 3=CRT, 4=Bloom, 5=Cel Ink, 6=LCD, 7=Film, 8=CAS Sharpen
     int scaling_mode{0};   // 0=Aspect Fit, 1=Integer, 2=Stretch, 3=Zoom Fill (Crop)
     int texture_filter{4}; // 0=Nearest, 1=Linear, 2=FSR1 Balanced, 3=FSR1 Ultra Crisp, 4=FSR1 + Quality AA
-    int aa_mode{4};        // 0=Off, 1=FXAA 3.11, 2=DLAA, 3=MLAA, 4=SMAA 1x, 5=NFAA, 6=CMAA 2.0, 7=SMAA 2x Ultra
+    int aa_mode{7};        // 0=Off, 1=FXAA 3.11, 2=DLAA, 3=MLAA, 4=SMAA 1x, 5=NFAA, 6=CMAA 2.0, 7=SMAA 2x Ultra
+    int rcas_sharpness{60}; // 0..100 (percent; -1 = auto from upscaler preset)
+    int aa_strength{100};  // 50..150 (percent)
+    bool ui_mask_protect{true}; // Protect 2D through-mode UI/dialogue from optical flow warping, AA, and RCAS
+    int fg_debug{0};       // 0=Off, 1=Motion Vectors, 2=UI Mask
     int prompt_style{0};   // 0=PSP/Off, 1=PlayStation, 2=Xbox, 3=Nintendo Switch
     bool hd_textures{true};
     bool vsync{true};

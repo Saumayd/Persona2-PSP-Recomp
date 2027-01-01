@@ -5,11 +5,14 @@ layout(location = 0) in vec2 in_uv;
 layout(set = 2, binding = 0) uniform sampler2D tex_curr;
 layout(set = 2, binding = 1) uniform sampler2D tex_prev;
 layout(set = 2, binding = 2) uniform sampler2D tex_aux;
+layout(set = 2, binding = 3) uniform sampler2D tex_mask;
+layout(set = 2, binding = 4) uniform sampler2D tex_smaa_area;
 layout(set = 3, binding = 0) uniform PostConstants {
-    vec4 src_info; // xy: 1/src_w, 1/src_h, zw: src_w, src_h
-    vec4 out_info; // xy: dst_w, dst_h, z: shader_preset, w: interp_t
-    vec4 fsr_info; // x: filter_mode (0:Near,1:Lin,2:FSR1 Bal,3:FSR1 Ultra,4:FSR1+AA), y: frame_gen_mode / aa_mode, z: pass_mode, w: rcas_sharp
-    vec4 aa_info;  // x: internal_scale (1..4), y: aa_active (0/1), z: max_mv_uv, w: aux_w_rcp_scale
+    vec4 src_info;   // xy: 1/src_w, 1/src_h, zw: src_w, src_h
+    vec4 out_info;   // xy: dst_w, dst_h, z: shader_preset, w: interp_t
+    vec4 fsr_info;   // x: filter_mode (0:Near,1:Lin,2:FSR1 Bal,3:FSR1 Ultra,4:FSR1+AA), y: frame_gen_mode / aa_mode, z: pass_mode, w: rcas_sharp
+    vec4 aa_info;    // x: internal_scale (1..6), y: aa_active (0/1), z: max_mv_uv, w: aux_w_rcp_scale
+    vec4 extra_info; // x: rcas_override (0..1, <0 = preset), y: aa_strength (0.5..1.5), z: ui_mask_protect (0/1), w: fg_debug (0:Off,1:MV,2:Mask)
 };
 
 layout(location = 0) out vec4 out_target;
@@ -28,6 +31,18 @@ vec3 sample_prev(vec2 uv) {
 
 vec4 sample_aux(vec2 uv) {
     return textureLod(tex_aux, uv, 0.0);
+}
+
+float sample_ui_mask(vec2 uv) {
+    return textureLod(tex_mask, uv, 0.0).r;
+}
+
+vec3 mv_debug_color(vec2 mv, float max_mv, float conf) {
+    vec2 n = clamp(mv / max(max_mv * 0.5, 1e-5), vec2(-1.0), vec2(1.0));
+    float mag = clamp(length(n), 0.0, 1.0);
+    float ang = atan(n.y, n.x) / 6.2831853 + 0.5;
+    vec3 k = clamp(abs(mod(ang * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
+    return mix(vec3(0.08, 0.08, 0.12), k, mag) * (0.35 + 0.65 * conf);
 }
 
 // Signed square-root encoding gives crisp <0.1px precision near zero while reaching +-64-80px fast pans in RGBA8.
@@ -199,9 +214,20 @@ bool is_scene_cut() {
     return (diff_sum * (1.0 / 12.0)) > 0.24;
 }
 
-// pass_mode == 3: FSR 3.1-style disocclusion-aware bidirectional synthesis + UI safety + scene-cut gating.
+// pass_mode == 3: FSR 3.1-style disocclusion-aware bidirectional synthesis + UI mask protection + scene-cut gating.
 vec3 read_frame(vec2 uv, vec2 rcp) {
     vec3 curr_raw = sample_src(uv);
+    float ui_m = (extra_info.z > 0.5) ? sample_ui_mask(uv) : 0.0;
+    float dbg = extra_info.w;
+    if (dbg > 1.5) {
+        return mix(curr_raw * 0.55, vec3(1.0, 0.25, 0.85), clamp(sample_ui_mask(uv), 0.0, 1.0));
+    }
+    if (dbg > 0.5 && dbg < 1.5) {
+        float max_mv = max(aa_info.z, 0.045);
+        vec4 flow = sample_aux(uv);
+        vec2 mv = decode_mv(flow.xy, max_mv);
+        return mix(curr_raw * 0.35, mv_debug_color(mv, max_mv, flow.z), 0.72);
+    }
     if (out_info.w >= 0.999) {
         return curr_raw;
     }
@@ -209,11 +235,17 @@ vec3 read_frame(vec2 uv, vec2 rcp) {
     vec3 prev_raw = sample_prev(uv);
     int mode = int(round(fsr_info.y));
     if (mode != 1) {
+        if (ui_m > 0.5) return curr_raw;
         return mix(prev_raw, curr_raw, t);
     }
 
     if (is_scene_cut()) {
         return (t < 0.5) ? prev_raw : curr_raw;
+    }
+
+    // Keep 2D UI/HUD/dialogue pixels crisp and rock-steady (never warp across scrolling backgrounds).
+    if (ui_m > 0.5) {
+        return curr_raw;
     }
 
     float max_mv = max(aa_info.z, 0.045);
@@ -408,6 +440,14 @@ float morph_trap_area(int dIn, int span) {
     return 0.5 * (u0 + u1) * frac;
 }
 
+// Samples the analytic Jimenez-style SMAA Area LUT (160x80 = 10x5 grid of 16x16 tiles).
+float smaa_lut_area(int row, int dl, int dr, int span) {
+    float col = clamp(float(span - 1) * 0.5, 0.0, 9.0);
+    float tile_x = (floor(col) * 16.0 + clamp(float(dl), 0.0, 15.0) + 0.5) / 160.0;
+    float tile_y = (float(row) * 16.0 + clamp(float(dr), 0.0, 15.0) + 0.5) / 80.0;
+    return textureLod(tex_smaa_area, vec2(tile_x, tile_y), 0.0).r * 0.5;
+}
+
 float morph_edge_weight(vec2 uv, vec2 normal, vec2 tangent, bool smaa) {
     float thr = smaa ? 0.045 : 0.055;
     int maxSteps = smaa ? 16 : 12;
@@ -443,12 +483,22 @@ float morph_edge_weight(vec2 uv, vec2 normal, vec2 tangent, bool smaa) {
     bool rOnlyIn = rIn && !rOut;
     bool rOnlyOut = !rIn && rOut;
     float area = 0.0;
-    if (lOnlyIn && rOnlyOut) {
-        area = morph_trap_area(dl, span);
-    } else if (rOnlyIn && lOnlyOut) {
-        area = morph_trap_area(dr, span);
-    } else if (!smaa && span >= 3 && lOnlyIn && rOnlyIn) {
-        area = morph_trap_area(min(dl, dr), span) * 0.25;
+    if (smaa) {
+        if (lOnlyIn && rOnlyOut) {
+            area = smaa_lut_area(0, dl, dr, span);
+        } else if (rOnlyIn && lOnlyOut) {
+            area = smaa_lut_area(1, dl, dr, span);
+        } else if (span >= 3 && lOnlyIn && rOnlyIn) {
+            area = smaa_lut_area(2, dl, dr, span);
+        }
+    } else {
+        if (lOnlyIn && rOnlyOut) {
+            area = morph_trap_area(dl, span);
+        } else if (rOnlyIn && lOnlyOut) {
+            area = morph_trap_area(dr, span);
+        } else if (span >= 3 && lOnlyIn && rOnlyIn) {
+            area = morph_trap_area(min(dl, dr), span) * 0.25;
+        }
     }
     return clamp(area, 0.0, 0.5);
 }
@@ -742,35 +792,47 @@ void main() {
     }
 
     if (pass_mode == 7) {
+        vec3 base_c = sample_src(in_uv);
+        if (extra_info.z > 0.5 && sample_ui_mask(in_uv) > 0.5) {
+            out_target = vec4(base_c, 1.0);
+            return;
+        }
         float ref_stride = clamp(aa_info.x * 0.45, 1.0, 1.8);
-        out_target = vec4(apply_smaa_refine(in_uv, rcp * ref_stride), 1.0);
+        float str = clamp(extra_info.y > 0.01 ? extra_info.y : 1.0, 0.5, 1.5);
+        vec3 refined = apply_smaa_refine(in_uv, rcp * ref_stride);
+        out_target = vec4(clamp(mix(base_c, refined, str), 0.0, 1.0), 1.0);
         return;
     }
 
     if (pass_mode == 0) {
         int aa_mode = int(round(fsr_info.y));
-        // Scale AA sampling stride at 3x/4x internal resolution so blocky PSP 2D staircases
-        // actually smooth out instead of shifting sub-pixel fractions of a 4px block.
+        vec3 base_c = sample_src(in_uv);
+        if (aa_mode <= 0 || (extra_info.z > 0.5 && sample_ui_mask(in_uv) > 0.5)) {
+            out_target = vec4(base_c, 1.0);
+            return;
+        }
+        // Scale AA sampling stride at 3x..6x internal resolution so blocky PSP staircases smooth properly.
         float aa_stride = clamp(aa_info.x * 0.5, 1.0, 2.0);
         vec2 aa_rcp = rcp * aa_stride;
-        if (aa_mode <= 0) {
-            out_target = vec4(sample_src(in_uv), 1.0);
-        } else if (aa_mode == 2) {
-            out_target = vec4(apply_dlaa(in_uv, aa_rcp), 1.0);
+        float str = clamp(extra_info.y > 0.01 ? extra_info.y : 1.0, 0.5, 1.5);
+        vec3 aa_c;
+        if (aa_mode == 2) {
+            aa_c = apply_dlaa(in_uv, aa_rcp);
         } else if (aa_mode == 3) {
-            out_target = vec4(apply_morph_aa(in_uv, aa_rcp, false), 1.0);
+            aa_c = apply_morph_aa(in_uv, aa_rcp, false);
         } else if (aa_mode == 4 || aa_mode == 7) {
-            out_target = vec4(apply_morph_aa(in_uv, aa_rcp, true), 1.0);
+            aa_c = apply_morph_aa(in_uv, aa_rcp, true);
         } else if (aa_mode == 5) {
-            out_target = vec4(apply_nfaa(in_uv, aa_rcp), 1.0);
+            aa_c = apply_nfaa(in_uv, aa_rcp);
         } else if (aa_mode == 6) {
-            out_target = vec4(apply_cmaa2(in_uv, aa_rcp), 1.0);
+            aa_c = apply_cmaa2(in_uv, aa_rcp);
         } else {
             float fxaa_stride = clamp(aa_info.x * 0.375, 1.0, 1.5);
             float rel_thresh = (filt == 4) ? 0.0625 : 0.095;
             float sub_amt = (filt == 4) ? 0.58 : (preset == 1 && filt < 2 ? 0.58 : 0.42);
-            out_target = vec4(apply_fxaa_quality(in_uv, rcp * fxaa_stride, rel_thresh, sub_amt), 1.0);
+            aa_c = apply_fxaa_quality(in_uv, rcp * fxaa_stride, rel_thresh, sub_amt);
         }
+        out_target = vec4(clamp(mix(base_c, aa_c, str), 0.0, 1.0), 1.0);
         return;
     }
 
@@ -791,13 +853,15 @@ void main() {
         return;
     }
 
-    // pass_mode == 2: final RCAS (gentler when AA is active so RCAS doesn't undo edge smoothing) + color presets.
+    // pass_mode == 2: final RCAS (slider + UI mask protection + gentler when AA is active) + color presets.
     vec3 col;
-    float rcas_sharp = (aa_info.y > 0.5) ? (fsr_info.w * 0.25) : fsr_info.w;
+    float base_sharp = (extra_info.x >= 0.0) ? clamp(extra_info.x, 0.0, 1.0) : fsr_info.w;
+    float ui_m = (extra_info.z > 0.5) ? sample_ui_mask(in_uv) : 0.0;
+    float rcas_sharp = (aa_info.y > 0.5) ? (base_sharp * 0.25) : base_sharp;
     if (filt == 0) {
         vec2 snap = (floor(in_uv * src_info.zw) + 0.5) * rcp;
         col = sample_src(snap);
-    } else if (filt >= 2) {
+    } else if (filt >= 2 && ui_m <= 0.5 && extra_info.w < 0.5) {
         col = apply_rcas(in_uv, rcp, rcas_sharp);
     } else if (out_info.x < src_info.z - 0.5 || out_info.y < src_info.w - 0.5) {
         col = apply_downsample_rgss(in_uv, src_info.zw, out_info.xy, rcp);
@@ -805,7 +869,7 @@ void main() {
         col = sample_src(in_uv);
     }
 
-    if (preset == 0 || preset == 1) {
+    if (preset == 0 || preset == 1 || extra_info.w > 0.5) {
         out_target = vec4(col, 1.0);
         return;
     }

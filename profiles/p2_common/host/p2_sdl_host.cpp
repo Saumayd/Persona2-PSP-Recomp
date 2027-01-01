@@ -83,8 +83,12 @@ enum Tab0Item : int {
     kTab0WindowMode,
     kTab0Scaling,
     kTab0Upscaler,
+    kTab0RcasSharp,
     kTab0AntiAliasing,
+    kTab0AaStrength,
+    kTab0UiMaskProtect,
     kTab0FrameGen,
+    kTab0FgDebug,
     kTab0DisplayFps,
     kTab0ResetDefaults,
     kTab0ResumeGame,
@@ -108,8 +112,12 @@ constexpr std::array<const char *, kTab0ItemCount> kTab0Labels{{
     "Window Mode",
     "Scaling",
     "Upscaler / FSR",
+    "RCAS Sharpness",
     "Anti-Aliasing",
+    "AA Strength",
+    "UI Mask Protect",
     "Frame Gen",
+    "FG Debug View",
     "Display FPS",
     "Reset Defaults",
     "Resume Game",
@@ -136,10 +144,10 @@ constexpr std::array<const char *, kTab1ItemCount> kTab1Labels{{
 }};
 
 constexpr float kPanelW = 442.0f;
-constexpr float kPanelH = 278.0f;
+constexpr float kPanelH = 290.0f;
 
-[[nodiscard]] float tab_row_step(int tab) noexcept { return tab == 1 ? 12.6f : 14.3f; }
-[[nodiscard]] float tab_row_h(int tab) noexcept { return tab == 1 ? 11.4f : 13.0f; }
+[[nodiscard]] float tab_row_step(int tab) noexcept { return tab == 0 ? 12.2f : (tab == 1 ? 12.8f : 14.3f); }
+[[nodiscard]] float tab_row_h(int tab) noexcept { return tab == 0 ? 11.2f : (tab == 1 ? 11.6f : 13.0f); }
 
 [[nodiscard]] const char *window_mode_label(int mode) noexcept {
     switch (mode) {
@@ -212,6 +220,8 @@ constexpr float kPanelH = 278.0f;
     case 1: return "1x (480x272)";
     case 2: return "2x (960x544)";
     case 4: return "4x (1920x1080)";
+    case 5: return "5x (2400x1360)";
+    case 6: return "6x (2880x1632)";
     case 3:
     default: return "3x (1440x816)";
     }
@@ -286,6 +296,24 @@ constexpr float kPanelH = 278.0f;
     case 2: return "Blend Smooth";
     case 1:
     default: return "FSR 3.1 Optical Flow";
+    }
+}
+
+[[nodiscard]] const char *fg_debug_label(int mode) noexcept {
+    switch (mode) {
+    case 1: return "Motion Vectors";
+    case 2: return "UI Mask";
+    case 0:
+    default: return "Off";
+    }
+}
+
+[[nodiscard]] const char *fps_hud_label(int mode) noexcept {
+    switch (mode) {
+    case 0: return "Off";
+    case 2: return "FPS + Graph";
+    case 1:
+    default: return "FPS Only";
     }
 }
 
@@ -633,6 +661,10 @@ void SdlHost::load_config() {
 #endif
         else if (key == "texture_filter") settings_.texture_filter = std::clamp(val, 0, 4);
         else if (key == "aa_mode") settings_.aa_mode = std::clamp(val, 0, 7);
+        else if (key == "rcas_sharpness") settings_.rcas_sharpness = std::clamp(val, 0, 100);
+        else if (key == "aa_strength") settings_.aa_strength = std::clamp(val, 50, 150);
+        else if (key == "ui_mask_protect") settings_.ui_mask_protect = (val != 0);
+        else if (key == "fg_debug") settings_.fg_debug = std::clamp(val, 0, 2);
         else if (key == "frame_gen") settings_.frame_gen = std::clamp(val, 0, 2);
         else if (key == "framerate_mode") settings_.framerate_mode = std::clamp(val, 0, 6);
         else if (key == "sim_speed_mode") settings_.sim_speed_mode = std::clamp(val, 0, 1);
@@ -641,13 +673,13 @@ void SdlHost::load_config() {
         else if (key == "swap_confirm") settings_.swap_confirm = (val != 0);
         else if (key == "quicksave_slot") settings_.quicksave_slot = std::clamp(val, 0, 9);
         else if (key == "vsync") settings_.vsync = (val != 0);
-        else if (key == "show_fps_hud") settings_.show_fps_hud = (val != 0);
+        else if (key == "show_fps_hud") settings_.show_fps_hud = std::clamp(val, 0, 2);
         else if (key == "master_volume") settings_.master_volume = std::clamp(val, 0, 100);
         else if (key == "muted") settings_.muted = (val != 0);
         else if (key == "discord_rpc") settings_.discord_rpc = (val != 0);
         else if (key == "discord_app_id") settings_.discord_app_id = val_str;
         else if (key == "gpu_backend") settings_.gpu_backend = std::clamp(val, 0, kGpuBackendCount - 1);
-        else if (key == "internal_scale") settings_.internal_scale = std::clamp(val, 1, 4);
+        else if (key == "internal_scale") settings_.internal_scale = std::clamp(val, 1, 6);
         else if (key == "hd_textures") settings_.hd_textures = (val != 0);
         else if (key == "xbrz_scale") {
             settings_.xbrz_scale = (val >= 2 && val <= 7) ? val : 0;
@@ -701,6 +733,10 @@ void SdlHost::save_config(bool force_user_save) const {
 #endif
             << "texture_filter=" << settings_.texture_filter << "\n"
             << "aa_mode=" << settings_.aa_mode << "\n"
+            << "rcas_sharpness=" << settings_.rcas_sharpness << "\n"
+            << "aa_strength=" << settings_.aa_strength << "\n"
+            << "ui_mask_protect=" << (settings_.ui_mask_protect ? 1 : 0) << "\n"
+            << "fg_debug=" << settings_.fg_debug << "\n"
             << "frame_gen=" << settings_.frame_gen << "\n"
             << "framerate_mode=" << settings_.framerate_mode << "\n"
             << "sim_speed_mode=" << settings_.sim_speed_mode << "\n"
@@ -709,7 +745,7 @@ void SdlHost::save_config(bool force_user_save) const {
             << "swap_confirm=" << (settings_.swap_confirm ? 1 : 0) << "\n"
             << "quicksave_slot=" << settings_.quicksave_slot << "\n"
             << "vsync=" << (settings_.vsync ? 1 : 0) << "\n"
-            << "show_fps_hud=" << (settings_.show_fps_hud ? 1 : 0) << "\n"
+            << "show_fps_hud=" << settings_.show_fps_hud << "\n"
             << "master_volume=" << settings_.master_volume << "\n"
             << "muted=" << (settings_.muted ? 1 : 0) << "\n"
             << "discord_rpc=" << (settings_.discord_rpc ? 1 : 0) << "\n"
@@ -807,6 +843,9 @@ void SdlHost::apply_framerate_setting() {
     fps_window_start_ = DisplaySchedule::Clock::now();
     fps_frames_ = 0u;
     fps_submitted_ = 0u;
+    frame_ring_idx_ = 0u;
+    frame_ring_count_ = 0u;
+    last_display_emit_ = DisplaySchedule::Time{};
     have_prev_frame_ = false;
     display_schedule_.reset();
     if (have_latched_scene_) display_schedule_.latch(fps_window_start_);
@@ -924,6 +963,10 @@ void SdlHost::ensure_active_gpu_backend() {
     hw_cfg.scaling_mode = settings_.scaling_mode;
     hw_cfg.texture_filter = settings_.texture_filter;
     hw_cfg.aa_mode = settings_.aa_mode;
+    hw_cfg.rcas_sharpness = settings_.rcas_sharpness;
+    hw_cfg.aa_strength = settings_.aa_strength;
+    hw_cfg.ui_mask_protect = settings_.ui_mask_protect;
+    hw_cfg.fg_debug = settings_.fg_debug;
     hw_cfg.prompt_style = resolved_gpu_prompt_style();
     hw_cfg.hd_textures = settings_.hd_textures;
     hw_cfg.mods_dir = mods_dir_;
@@ -1355,6 +1398,9 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
     dumped_non_black_ = false;
     fps_frames_ = 0u;
     fps_submitted_ = 0u;
+    frame_ring_idx_ = 0u;
+    frame_ring_count_ = 0u;
+    last_display_emit_ = DisplaySchedule::Time{};
     measured_fps_ = 0.0;
     const auto init_now = std::chrono::steady_clock::now();
     fps_window_start_ = init_now;
@@ -1414,7 +1460,7 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
     if (std::getenv("P2_D3D11") != nullptr) { settings_.gpu_backend = 1; skip_auto_save_ = true; }
     if (std::getenv("P2_VULKAN") != nullptr) { settings_.gpu_backend = 2; skip_auto_save_ = true; }
     if (const char *scale_env = std::getenv("P2_INTERNAL_SCALE"); scale_env != nullptr && scale_env[0] != '\0') {
-        settings_.internal_scale = std::clamp(std::atoi(scale_env), 1, 4);
+        settings_.internal_scale = std::clamp(std::atoi(scale_env), 1, 6);
         skip_auto_save_ = true;
     }
     if (const char *xbrz_env = std::getenv("P2_XBRZ"); xbrz_env != nullptr && xbrz_env[0] != '\0') {
@@ -1424,6 +1470,26 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
     }
     if (const char *aa_env = std::getenv("P2_AA"); aa_env != nullptr && aa_env[0] != '\0') {
         settings_.aa_mode = std::clamp(std::atoi(aa_env), 0, 7);
+        skip_auto_save_ = true;
+    }
+    if (const char *rcas_env = std::getenv("P2_RCAS"); rcas_env != nullptr && rcas_env[0] != '\0') {
+        settings_.rcas_sharpness = std::clamp(std::atoi(rcas_env), 0, 100);
+        skip_auto_save_ = true;
+    }
+    if (const char *aas_env = std::getenv("P2_AA_STR"); aas_env != nullptr && aas_env[0] != '\0') {
+        settings_.aa_strength = std::clamp(std::atoi(aas_env), 50, 150);
+        skip_auto_save_ = true;
+    }
+    if (const char *uip_env = std::getenv("P2_UI_PROTECT"); uip_env != nullptr && uip_env[0] != '\0') {
+        settings_.ui_mask_protect = (std::atoi(uip_env) != 0);
+        skip_auto_save_ = true;
+    }
+    if (const char *fgd_env = std::getenv("P2_FG_DEBUG"); fgd_env != nullptr && fgd_env[0] != '\0') {
+        settings_.fg_debug = std::clamp(std::atoi(fgd_env), 0, 2);
+        skip_auto_save_ = true;
+    }
+    if (const char *pg_env = std::getenv("P2_PERF_GRAPH"); pg_env != nullptr && pg_env[0] != '\0') {
+        settings_.show_fps_hud = std::clamp(std::atoi(pg_env), 0, 2);
         skip_auto_save_ = true;
     }
     if (const char *fg_env = std::getenv("P2_FRAME_GEN"); fg_env != nullptr && fg_env[0] != '\0') {
@@ -1573,7 +1639,7 @@ void SdlHost::adjust_menu_item(int index, int delta) {
 #else
         case kTab0GpuBackend: settings_.gpu_backend = wrap_index(settings_.gpu_backend, delta, kGpuBackendCount); break;
 #endif
-        case kTab0InternalRes: settings_.internal_scale = std::clamp(wrap_index(settings_.internal_scale - 1, delta, 4) + 1, 1, 4); break;
+        case kTab0InternalRes: settings_.internal_scale = std::clamp(wrap_index(settings_.internal_scale - 1, delta, 6) + 1, 1, 6); break;
         case kTab0HdTextures: settings_.hd_textures = !settings_.hd_textures; break;
         case kTab0Filter2d: {
             int pos = 0;
@@ -1597,8 +1663,12 @@ void SdlHost::adjust_menu_item(int index, int delta) {
             break;
         case kTab0Scaling: settings_.scaling_mode = wrap_index(settings_.scaling_mode, delta, 4); break;
         case kTab0Upscaler: settings_.texture_filter = wrap_index(settings_.texture_filter, delta, 5); break;
+        case kTab0RcasSharp: settings_.rcas_sharpness = std::clamp(settings_.rcas_sharpness + delta * 10, 0, 100); break;
         case kTab0AntiAliasing: settings_.aa_mode = wrap_index(settings_.aa_mode, delta, 8); break;
+        case kTab0AaStrength: settings_.aa_strength = std::clamp(settings_.aa_strength + delta * 10, 50, 150); break;
+        case kTab0UiMaskProtect: settings_.ui_mask_protect = !settings_.ui_mask_protect; break;
         case kTab0FrameGen: settings_.frame_gen = wrap_index(settings_.frame_gen, delta, 3); break;
+        case kTab0FgDebug: settings_.fg_debug = wrap_index(settings_.fg_debug, delta, 3); break;
         case kTab0DisplayFps: settings_.framerate_mode = wrap_index(settings_.framerate_mode, delta, 7); break;
         case kTab0ResetDefaults:
             settings_ = DisplaySettings{};
@@ -1620,7 +1690,7 @@ void SdlHost::adjust_menu_item(int index, int delta) {
         case 2: settings_.focus_loss_mode = wrap_index(settings_.focus_loss_mode, delta, 4); break;
         case 3: settings_.swap_confirm = !settings_.swap_confirm; break;
         case 4: settings_.vsync = !settings_.vsync; break;
-        case 5: settings_.show_fps_hud = !settings_.show_fps_hud; break;
+        case 5: settings_.show_fps_hud = wrap_index(settings_.show_fps_hud, delta, 3); break;
         case 6: settings_.prompt_style = wrap_index(settings_.prompt_style, delta, 5); break;
         case 7: settings_.show_control_hints = !settings_.show_control_hints; break;
         case 8: settings_.audio_quality = wrap_index(settings_.audio_quality, delta, 2); break;
@@ -2205,6 +2275,18 @@ void SdlHost::pump_events(bool force) {
                 }
                 continue;
             }
+            if (ev.key.key == SDLK_F2 && !ev.key.repeat && capturing_action_ < 0) {
+                settings_.frame_gen = wrap_index(settings_.frame_gen, 1, 3);
+                pending_gfx_apply_ = true;
+                show_toast(std::string("Frame Gen: ") + frame_gen_label(settings_.frame_gen), 2.0);
+                continue;
+            }
+            if (ev.key.key == SDLK_F3 && !ev.key.repeat && capturing_action_ < 0) {
+                settings_.aa_mode = wrap_index(settings_.aa_mode, 1, 8);
+                pending_gfx_apply_ = true;
+                show_toast(std::string("AA: ") + aa_mode_label(settings_.aa_mode), 2.0);
+                continue;
+            }
             if (ev.key.key == SDLK_F4 && !ev.key.repeat && (ev.key.mod & SDL_KMOD_ALT) == 0 &&
                 !settings_open_ && capturing_action_ < 0) {
                 turbo_toggled_ = !turbo_toggled_;
@@ -2667,7 +2749,7 @@ void SdlHost::render_overlay(int backend_kind) {
     }
 
     const float sx = static_cast<float>(out_w) / 458.0f;
-    const float sy = static_cast<float>(out_h) / 280.0f;
+    const float sy = static_cast<float>(out_h) / (kPanelH + 4.0f);
     ui_scale_ = std::max(1.0f, std::min(sx, sy));
     ui_logical_w_ = static_cast<float>(out_w) / ui_scale_;
     ui_logical_h_ = static_cast<float>(out_h) / ui_scale_;
@@ -2859,7 +2941,7 @@ void SdlHost::render_overlay(int backend_kind) {
     const ControllerFamily prompt_fam = resolved_prompt_family();
 
     if (!settings_open_) {
-        if (settings_.show_fps_hud) {
+        if (settings_.show_fps_hud > 0) {
             char hud_txt[128];
             const double guest_hz = 1'000'000.0 / std::max(1.0, static_cast<double>(display_schedule_.guest_period().count()));
             const bool fg_active = use_display_schedule() && settings_.frame_gen > 0 && target_hz_ > guest_hz + 5.0;
@@ -2886,6 +2968,34 @@ void SdlHost::render_overlay(int backend_kind) {
             fill_rect(6.0f, 6.0f, hud_w, 16.0f, 10, 14, 24, 175);
             stroke_rect(6.0f, 6.0f, hud_w, 16.0f, 85, 115, 165, 200);
             draw_text(12.0f, 10.0f, hud_txt, 235, 242, 255, 255);
+
+            if (settings_.show_fps_hud == 2 && frame_ring_count_ > 0u) {
+                constexpr float gx = 6.0f;
+                constexpr float gy = 24.0f;
+                constexpr float gw = 124.0f;
+                constexpr float gh = 30.0f;
+                constexpr float max_ms = 25.0f;
+                fill_rect(gx, gy, gw, gh, 10, 14, 24, 175);
+                stroke_rect(gx, gy, gw, gh, 85, 115, 165, 200);
+                // 8.33 ms (120 Hz) and 16.67 ms (60 Hz) reference lines.
+                const float y_120 = gy + gh - 2.0f - (8.333f / max_ms) * (gh - 4.0f);
+                const float y_60 = gy + gh - 2.0f - (16.667f / max_ms) * (gh - 4.0f);
+                fill_rect(gx + 2.0f, y_120, gw - 4.0f, 0.75f, 120, 220, 150, 95);
+                fill_rect(gx + 2.0f, y_60, gw - 4.0f, 0.75f, 220, 195, 100, 75);
+                const float spike_ms = (target_hz_ > 90.0) ? 12.0f : ((target_hz_ > 45.0) ? 21.0f : 40.0f);
+                const std::size_t n = std::min(frame_ring_count_, frame_ms_ring_.size());
+                for (std::size_t s = 0; s < n; ++s) {
+                    const std::size_t idx = (frame_ring_idx_ + frame_ms_ring_.size() - n + s) % frame_ms_ring_.size();
+                    const float ms = frame_ms_ring_[idx];
+                    const bool is_fg = frame_fg_ring_[idx];
+                    const float bh = std::clamp((ms / max_ms) * (gh - 4.0f), 1.5f, gh - 4.0f);
+                    const float bx = gx + 2.0f + static_cast<float>(s);
+                    const float by = gy + gh - 2.0f - bh;
+                    if (ms > spike_ms) fill_rect(bx, by, 1.0f, bh, 255, 85, 85, 235);
+                    else if (is_fg) fill_rect(bx, by, 1.0f, bh, 80, 210, 255, 220);
+                    else fill_rect(bx, by, 1.0f, bh, 80, 235, 130, 220);
+                }
+            }
         }
 
         const double idle_s = std::chrono::duration<double>(now - last_ui_activity_).count();
@@ -2974,7 +3084,7 @@ void SdlHost::render_overlay(int backend_kind) {
         const int count = current_tab_item_count();
         const float r_step = tab_row_step(menu_tab_);
         const float r_h = tab_row_h(menu_tab_);
-        const float text_off_y = menu_tab_ == 1 ? 2.0f : 3.0f;
+        const float text_off_y = menu_tab_ < 2 ? 1.1f : 3.0f;
         for (int i = 0; i < count; ++i) {
             const float y = m.row_y0 + static_cast<float>(i) * r_step;
             const bool selected = (i == menu_cursor_);
@@ -2993,9 +3103,9 @@ void SdlHost::render_overlay(int backend_kind) {
             char val_buf[72]{};
             if (menu_tab_ == 0) {
                 switch (i) {
-                case 0: std::snprintf(val_buf, sizeof(val_buf), "< %s >", gpu_backend_label(settings_.gpu_backend)); break;
-                case 1: std::snprintf(val_buf, sizeof(val_buf), "< %s >", internal_res_label(settings_.internal_scale)); break;
-                case 2: {
+                case kTab0GpuBackend: std::snprintf(val_buf, sizeof(val_buf), "< %s >", gpu_backend_label(settings_.gpu_backend)); break;
+                case kTab0InternalRes: std::snprintf(val_buf, sizeof(val_buf), "< %s >", internal_res_label(settings_.internal_scale)); break;
+                case kTab0HdTextures: {
                     const std::size_t cnt = active_backend_ >= 2 ? sdl_gpu_.hd_texture_count() : d3d11_gpu_.hd_texture_count();
                     if (!settings_.hd_textures) {
                         std::snprintf(val_buf, sizeof(val_buf), "< Off >");
@@ -3006,17 +3116,21 @@ void SdlHost::render_overlay(int backend_kind) {
                     }
                     break;
                 }
-                case 3: std::snprintf(val_buf, sizeof(val_buf), "< %s >", xbrz_label(settings_.xbrz_scale)); break;
-                case 4: std::snprintf(val_buf, sizeof(val_buf), "< %s >", shader_label(settings_.shader_preset)); break;
-                case 5: std::snprintf(val_buf, sizeof(val_buf), "< %s >", kResolutions[static_cast<std::size_t>(settings_.resolution_index)].label); break;
-                case 6: std::snprintf(val_buf, sizeof(val_buf), "< %s >", window_mode_label(settings_.window_mode)); break;
-                case 7: std::snprintf(val_buf, sizeof(val_buf), "< %s >", scaling_label(settings_.scaling_mode)); break;
-                case 8: std::snprintf(val_buf, sizeof(val_buf), "< %s >", upscaler_label(settings_.texture_filter)); break;
-                case 9: std::snprintf(val_buf, sizeof(val_buf), "< %s >", aa_mode_label(settings_.aa_mode)); break;
-                case 10: std::snprintf(val_buf, sizeof(val_buf), "< %s >", frame_gen_label(settings_.frame_gen)); break;
-                case 11: std::snprintf(val_buf, sizeof(val_buf), "< %s >", framerate_label(settings_.framerate_mode)); break;
-                case 12: std::snprintf(val_buf, sizeof(val_buf), "[Restore Defaults]"); break;
-                case 13: std::snprintf(val_buf, sizeof(val_buf), "[Save & Back]"); break;
+                case kTab0Filter2d: std::snprintf(val_buf, sizeof(val_buf), "< %s >", xbrz_label(settings_.xbrz_scale)); break;
+                case kTab0PostShader: std::snprintf(val_buf, sizeof(val_buf), "< %s >", shader_label(settings_.shader_preset)); break;
+                case kTab0WindowRes: std::snprintf(val_buf, sizeof(val_buf), "< %s >", kResolutions[static_cast<std::size_t>(settings_.resolution_index)].label); break;
+                case kTab0WindowMode: std::snprintf(val_buf, sizeof(val_buf), "< %s >", window_mode_label(settings_.window_mode)); break;
+                case kTab0Scaling: std::snprintf(val_buf, sizeof(val_buf), "< %s >", scaling_label(settings_.scaling_mode)); break;
+                case kTab0Upscaler: std::snprintf(val_buf, sizeof(val_buf), "< %s >", upscaler_label(settings_.texture_filter)); break;
+                case kTab0RcasSharp: std::snprintf(val_buf, sizeof(val_buf), "< %d%% >", settings_.rcas_sharpness); break;
+                case kTab0AntiAliasing: std::snprintf(val_buf, sizeof(val_buf), "< %s >", aa_mode_label(settings_.aa_mode)); break;
+                case kTab0AaStrength: std::snprintf(val_buf, sizeof(val_buf), "< %d%% >", settings_.aa_strength); break;
+                case kTab0UiMaskProtect: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.ui_mask_protect ? "On (Crisp 2D)" : "Off"); break;
+                case kTab0FrameGen: std::snprintf(val_buf, sizeof(val_buf), "< %s >", frame_gen_label(settings_.frame_gen)); break;
+                case kTab0FgDebug: std::snprintf(val_buf, sizeof(val_buf), "< %s >", fg_debug_label(settings_.fg_debug)); break;
+                case kTab0DisplayFps: std::snprintf(val_buf, sizeof(val_buf), "< %s >", framerate_label(settings_.framerate_mode)); break;
+                case kTab0ResetDefaults: std::snprintf(val_buf, sizeof(val_buf), "[Restore Defaults]"); break;
+                case kTab0ResumeGame: std::snprintf(val_buf, sizeof(val_buf), "[Save & Back]"); break;
                 default: break;
                 }
             } else {
@@ -3026,7 +3140,7 @@ void SdlHost::render_overlay(int backend_kind) {
                 case 2: std::snprintf(val_buf, sizeof(val_buf), "< %s >", focus_loss_label(settings_.focus_loss_mode)); break;
                 case 3: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.swap_confirm ? "On (JP -> US)" : "Off (Default)"); break;
                 case 4: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.vsync ? "On" : "Off"); break;
-                case 5: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.show_fps_hud ? "On" : "Off"); break;
+                case 5: std::snprintf(val_buf, sizeof(val_buf), "< %s >", fps_hud_label(settings_.show_fps_hud)); break;
                 case 6: std::snprintf(val_buf, sizeof(val_buf), "< %s >", prompt_style_label(settings_.prompt_style, input_.detected_controller_family())); break;
                 case 7: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.show_control_hints ? "On" : "Off"); break;
                 case 8: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.audio_quality == 1 ? "Hi-Fi (Clean)" : "Standard"); break;
@@ -3336,6 +3450,15 @@ void SdlHost::record_display_frame(bool submitted) {
 
 void SdlHost::emit_display_frame(float interpolation, bool allow_vsync, bool scheduled) {
     const FrameTiming timing(TimingPhase::Render);
+    const auto emit_now = DisplaySchedule::Clock::now();
+    if (last_display_emit_ != DisplaySchedule::Time{}) {
+        const float dt_ms = std::chrono::duration<float, std::milli>(emit_now - last_display_emit_).count();
+        frame_ms_ring_[frame_ring_idx_] = std::clamp(dt_ms, 0.0f, 100.0f);
+        frame_fg_ring_[frame_ring_idx_] = (interpolation < 0.999f) && (settings_.frame_gen > 0);
+        frame_ring_idx_ = (frame_ring_idx_ + 1u) % frame_ms_ring_.size();
+        if (frame_ring_count_ < frame_ms_ring_.size()) ++frame_ring_count_;
+    }
+    last_display_emit_ = emit_now;
     if (active_backend_ != 0) {
         record_display_frame(render_and_present_hw(interpolation, settings_.frame_gen, allow_vsync, scheduled));
     } else {

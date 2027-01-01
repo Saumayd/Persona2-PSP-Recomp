@@ -1,7 +1,9 @@
 #include "p2_sdl_gpu.hpp"
+#include "p2_font_atlas.hpp"
 #include "p2_ge_blend.hpp"
 #include "p2_line_quads.hpp"
 #include "p2_prompt_glyphs.hpp"
+#include "p2_smaa_lut.hpp"
 #include "p2_soft_gpu.hpp"
 #include "p2_texture_decode.hpp"
 #include "p2_xbrz.hpp"
@@ -24,6 +26,7 @@
 #include "p2_ge_frag_spv.hpp"
 #include "p2_post_vert_spv.hpp"
 #include "p2_post_frag_spv.hpp"
+#include "p2_flow_comp_spv.hpp"
 #include "p2_ui_vert_spv.hpp"
 #include "p2_ui_frag_spv.hpp"
 #if defined(P2_HAS_D3D12_GPU)
@@ -31,6 +34,7 @@
 #include "p2_ge_frag_dxil.hpp"
 #include "p2_post_vert_dxil.hpp"
 #include "p2_post_frag_dxil.hpp"
+#include "p2_flow_comp_dxil.hpp"
 #include "p2_ui_vert_dxil.hpp"
 #include "p2_ui_frag_dxil.hpp"
 #endif
@@ -123,6 +127,13 @@ struct SdlPostConstants {
     float out_info[4]{};
     float fsr_info[4]{};
     float aa_info[4]{};
+    float extra_info[4]{};
+};
+
+struct SdlFlowConstants {
+    float src_info[4]{};
+    float out_info[4]{};
+    float extra_info[4]{};
 };
 
 struct CachedVkTexture {
@@ -137,6 +148,7 @@ struct CachedVkTexture {
 
 struct VkRenderTarget {
     SDL_GPUTexture *color{};
+    SDL_GPUTexture *mask{};
     SDL_GPUTexture *depth{};
     int w{};
     int h{};
@@ -248,6 +260,7 @@ struct SdlGpuBackend::Impl {
 
     SDL_GPUGraphicsPipeline *post_pipeline{};
     SDL_GPUGraphicsPipeline *ui_pipeline{};
+    SDL_GPUComputePipeline *flow_cs{};
     std::unordered_map<std::uint64_t, SDL_GPUGraphicsPipeline *> ge_pipelines;
 
     SDL_GPUSampler *samp_nearest_wrap{};
@@ -256,9 +269,12 @@ struct SdlGpuBackend::Impl {
     SDL_GPUSampler *samp_linear_clamp{};
 
     SDL_GPUTexture *white_tex{};
+    SDL_GPUTexture *zero_mask_tex{};
+    SDL_GPUTexture *smaa_area_tex{};
     SDL_GPUTexture *font_tex{};
     SDL_GPUTexture *edram_tex{};
     SDL_GPUTexture *prev_scene_tex{};
+    SDL_GPUTexture *active_mask_tex{};
     SDL_GPUTexture *flow_coarse_tex{};
     SDL_GPUTexture *flow_raw_tex{};
     SDL_GPUTexture *flow_tex{};
@@ -287,7 +303,7 @@ struct SdlGpuBackend::Impl {
     int present_offscreen_h{};
     bool flow_dirty{true};
 
-    bool ensure_post_tex(SDL_GPUTexture *&tex, int &cur_w, int &cur_h, int req_w, int req_h) {
+    bool ensure_post_tex(SDL_GPUTexture *&tex, int &cur_w, int &cur_h, int req_w, int req_h, bool storage_write = false) {
         if (tex != nullptr && cur_w == req_w && cur_h == req_h) return true;
         if (tex != nullptr) SDL_ReleaseGPUTexture(dev, tex);
         tex = nullptr;
@@ -297,7 +313,8 @@ struct SdlGpuBackend::Impl {
         SDL_GPUTextureCreateInfo ci{};
         ci.type = SDL_GPU_TEXTURETYPE_2D;
         ci.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-        ci.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        ci.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER |
+                   (storage_write ? SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE : 0u);
         ci.width = static_cast<Uint32>(req_w);
         ci.height = static_cast<Uint32>(req_h);
         ci.layer_count_or_depth = 1u;
@@ -427,19 +444,21 @@ struct SdlGpuBackend::Impl {
 
     VkRenderTarget *get_or_create_target(std::uint32_t addr, int scale) {
         const std::uint32_t norm = addr & 0x1FFFFFFFu;
-        const int req_w = static_cast<int>(kNativeW) * std::clamp(scale, 1, 4);
-        const int req_h = static_cast<int>(kNativeH) * std::clamp(scale, 1, 4);
+        const int req_w = static_cast<int>(kNativeW) * std::clamp(scale, 1, 6);
+        const int req_h = static_cast<int>(kNativeH) * std::clamp(scale, 1, 6);
         auto &rt = targets[norm];
-        if (rt.color != nullptr && rt.w == req_w && rt.h == req_h) return &rt;
+        if (rt.color != nullptr && rt.mask != nullptr && rt.w == req_w && rt.h == req_h) return &rt;
 
         if (rt.color != nullptr) {
             flush_queued_ge_draws();
             if (active_scene_tex == rt.color) {
                 active_scene_tex = nullptr;
+                active_mask_tex = nullptr;
                 have_prev_scene = false;
             }
             SDL_ReleaseGPUTexture(dev, rt.color);
         }
+        if (rt.mask != nullptr) SDL_ReleaseGPUTexture(dev, rt.mask);
         if (rt.depth != nullptr) SDL_ReleaseGPUTexture(dev, rt.depth);
         rt = VkRenderTarget{};
 
@@ -454,11 +473,16 @@ struct SdlGpuBackend::Impl {
         ci.sample_count = SDL_GPU_SAMPLECOUNT_1;
         rt.color = SDL_CreateGPUTexture(dev, &ci);
 
+        ci.format = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
+        ci.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        rt.mask = SDL_CreateGPUTexture(dev, &ci);
+
         ci.format = SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT;
         ci.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
         rt.depth = SDL_CreateGPUTexture(dev, &ci);
-        if (rt.color == nullptr || rt.depth == nullptr) {
+        if (rt.color == nullptr || rt.mask == nullptr || rt.depth == nullptr) {
             if (rt.color != nullptr) SDL_ReleaseGPUTexture(dev, rt.color);
+            if (rt.mask != nullptr) SDL_ReleaseGPUTexture(dev, rt.mask);
             if (rt.depth != nullptr) SDL_ReleaseGPUTexture(dev, rt.depth);
             rt = VkRenderTarget{};
             return nullptr;
@@ -493,17 +517,19 @@ struct SdlGpuBackend::Impl {
         attrs[1] = {1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, static_cast<Uint32>(offsetof(SdlGeVertex, u))};
         attrs[2] = {2, 0, SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, static_cast<Uint32>(offsetof(SdlGeVertex, col))};
 
-        SDL_GPUColorTargetDescription ct{};
-        ct.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-        ct.blend_state.enable_blend = d.blend_enabled;
+        SDL_GPUColorTargetDescription ct[2]{};
+        ct[0].format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        ct[0].blend_state.enable_blend = d.blend_enabled;
         if (d.blend_enabled) {
-            ct.blend_state.src_color_blendfactor = map_vk_blend_factor(d.src_factor, true);
-            ct.blend_state.dst_color_blendfactor = map_vk_blend_factor(d.dst_factor, false);
-            ct.blend_state.color_blend_op = map_vk_blend_op(d.blend_eq);
-            ct.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
-            ct.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-            ct.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+            ct[0].blend_state.src_color_blendfactor = map_vk_blend_factor(d.src_factor, true);
+            ct[0].blend_state.dst_color_blendfactor = map_vk_blend_factor(d.dst_factor, false);
+            ct[0].blend_state.color_blend_op = map_vk_blend_op(d.blend_eq);
+            ct[0].blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
+            ct[0].blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+            ct[0].blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
         }
+        ct[1].format = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
+        ct[1].blend_state.enable_blend = false;
 
         SDL_GPUGraphicsPipelineCreateInfo pi{};
         pi.vertex_shader = ge_vs;
@@ -526,8 +552,8 @@ struct SdlGpuBackend::Impl {
         pi.depth_stencil_state.enable_depth_test = d.depth_test || d.depth_write;
         pi.depth_stencil_state.enable_depth_write = d.depth_write;
         pi.depth_stencil_state.compare_op = d.depth_test ? d.depth_func : SDL_GPU_COMPAREOP_ALWAYS;
-        pi.target_info.color_target_descriptions = &ct;
-        pi.target_info.num_color_targets = 1;
+        pi.target_info.color_target_descriptions = ct;
+        pi.target_info.num_color_targets = 2;
         pi.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT;
         pi.target_info.has_depth_stencil_target = true;
 
@@ -646,56 +672,77 @@ struct SdlGpuBackend::Impl {
         tex_churn.clear();
     }
 
-    void flush_queued_ge_draws() {
-        if (queued_draws.empty() || queued_verts.empty()) {
+    void flush_queued_ge_draws(SDL_GPUTexture *copy_prev_src = nullptr, int copy_w = 0, int copy_h = 0) {
+        const bool need_copy = (copy_prev_src != nullptr && prev_scene_tex != nullptr && copy_w > 0 && copy_h > 0);
+        if (!need_copy && (queued_draws.empty() || queued_verts.empty())) {
             queued_draws.clear();
             queued_verts.clear();
             return;
         }
-        const std::uint32_t vb_bytes = static_cast<std::uint32_t>(queued_verts.size() * sizeof(SdlGeVertex));
-        if (ge_vb == nullptr || ge_vb_bytes < vb_bytes) {
-            if (ge_vb != nullptr) SDL_ReleaseGPUBuffer(dev, ge_vb);
-            SDL_GPUBufferCreateInfo bi{};
-            bi.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
-            bi.size = std::max(vb_bytes, 4u * 1024u * 1024u);
-            ge_vb = SDL_CreateGPUBuffer(dev, &bi);
-            ge_vb_bytes = bi.size;
-        }
-        if (ge_xfer == nullptr || ge_xfer_bytes < vb_bytes) {
-            if (ge_xfer != nullptr) SDL_ReleaseGPUTransferBuffer(dev, ge_xfer);
-            SDL_GPUTransferBufferCreateInfo ti{};
-            ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-            ti.size = std::max(vb_bytes, 4u * 1024u * 1024u);
-            ge_xfer = SDL_CreateGPUTransferBuffer(dev, &ti);
-            ge_xfer_bytes = ti.size;
-        }
-        if (void *dst = SDL_MapGPUTransferBuffer(dev, ge_xfer, true)) {
-            std::memcpy(dst, queued_verts.data(), vb_bytes);
-            SDL_UnmapGPUTransferBuffer(dev, ge_xfer);
+        const bool has_draws = !queued_draws.empty() && !queued_verts.empty();
+        std::uint32_t vb_bytes = 0u;
+        if (has_draws) {
+            vb_bytes = static_cast<std::uint32_t>(queued_verts.size() * sizeof(SdlGeVertex));
+            if (ge_vb == nullptr || ge_vb_bytes < vb_bytes) {
+                if (ge_vb != nullptr) SDL_ReleaseGPUBuffer(dev, ge_vb);
+                SDL_GPUBufferCreateInfo bi{};
+                bi.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+                bi.size = std::max(vb_bytes, 4u * 1024u * 1024u);
+                ge_vb = SDL_CreateGPUBuffer(dev, &bi);
+                ge_vb_bytes = bi.size;
+            }
+            if (ge_xfer == nullptr || ge_xfer_bytes < vb_bytes) {
+                if (ge_xfer != nullptr) SDL_ReleaseGPUTransferBuffer(dev, ge_xfer);
+                SDL_GPUTransferBufferCreateInfo ti{};
+                ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+                ti.size = std::max(vb_bytes, 4u * 1024u * 1024u);
+                ge_xfer = SDL_CreateGPUTransferBuffer(dev, &ti);
+                ge_xfer_bytes = ti.size;
+            }
+            if (void *dst = SDL_MapGPUTransferBuffer(dev, ge_xfer, true)) {
+                std::memcpy(dst, queued_verts.data(), vb_bytes);
+                SDL_UnmapGPUTransferBuffer(dev, ge_xfer);
+            }
         }
 
+        // Single command buffer folds the prev-scene snapshot copy AND all queued GE draws (saves 60 submits/sec!).
         SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(dev);
         if (cb != nullptr) {
-            SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cb);
-            SDL_GPUTransferBufferLocation src{ge_xfer, 0u};
-            SDL_GPUBufferRegion reg{ge_vb, 0u, vb_bytes};
-            SDL_UploadToGPUBuffer(cp, &src, &reg, true);
-            SDL_EndGPUCopyPass(cp);
+            if (need_copy || has_draws) {
+                SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cb);
+                if (need_copy) {
+                    SDL_GPUTextureLocation src_loc{copy_prev_src, 0, 0, 0, 0, 0};
+                    SDL_GPUTextureLocation dst_loc{prev_scene_tex, 0, 0, 0, 0, 0};
+                    SDL_CopyGPUTextureToTexture(cp, &src_loc, &dst_loc,
+                        static_cast<Uint32>(copy_w), static_cast<Uint32>(copy_h), 1u, false);
+                    have_prev_scene = true;
+                }
+                if (has_draws) {
+                    SDL_GPUTransferBufferLocation src{ge_xfer, 0u};
+                    SDL_GPUBufferRegion reg{ge_vb, 0u, vb_bytes};
+                    SDL_UploadToGPUBuffer(cp, &src, &reg, true);
+                }
+                SDL_EndGPUCopyPass(cp);
+            }
 
             std::size_t idx = 0u;
-            while (idx < queued_draws.size()) {
+            while (has_draws && idx < queued_draws.size()) {
                 const std::uint32_t target_addr = queued_draws[idx].target_addr;
                 auto it = targets.find(target_addr);
-                if (it == targets.end() || it->second.color == nullptr) {
+                if (it == targets.end() || it->second.color == nullptr || it->second.mask == nullptr) {
                     ++idx;
                     continue;
                 }
                 VkRenderTarget &rt = it->second;
-                SDL_GPUColorTargetInfo ci{};
-                ci.texture = rt.color;
-                ci.load_op = rt.drawn_this_frame ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR;
-                ci.clear_color = {0.0f, 0.0f, 0.0f, 1.0f};
-                ci.store_op = SDL_GPU_STOREOP_STORE;
+                SDL_GPUColorTargetInfo ci[2]{};
+                ci[0].texture = rt.color;
+                ci[0].load_op = rt.drawn_this_frame ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR;
+                ci[0].clear_color = {0.0f, 0.0f, 0.0f, 1.0f};
+                ci[0].store_op = SDL_GPU_STOREOP_STORE;
+                ci[1].texture = rt.mask;
+                ci[1].load_op = rt.drawn_this_frame ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR;
+                ci[1].clear_color = {0.0f, 0.0f, 0.0f, 0.0f};
+                ci[1].store_op = SDL_GPU_STOREOP_STORE;
 
                 SDL_GPUDepthStencilTargetInfo di{};
                 di.texture = rt.depth;
@@ -706,7 +753,7 @@ struct SdlGpuBackend::Impl {
                 di.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
 
                 rt.drawn_this_frame = true;
-                SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cb, &ci, 1u, &di);
+                SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cb, ci, 2u, &di);
                 SDL_GPUViewport vp{0.0f, 0.0f, static_cast<float>(rt.w), static_cast<float>(rt.h), 0.0f, 1.0f};
                 SDL_SetGPUViewport(rp, &vp);
                 SDL_GPUBufferBinding vbb{ge_vb, 0u};
@@ -758,7 +805,7 @@ bool SdlGpuBackend::initialize(SDL_Window *window, const std::string &game_title
     SdlGpuDriver driver) {
     shutdown();
     settings_ = settings;
-    settings_.internal_scale = std::clamp(settings_.internal_scale, 1, 4);
+    settings_.internal_scale = std::clamp(settings_.internal_scale, 1, 6);
 #if !defined(P2_HAS_SDL3) || !defined(P2_HAS_VULKAN_GPU)
     (void)window;
     (void)game_title;
@@ -842,9 +889,28 @@ bool SdlGpuBackend::initialize(SDL_Window *window, const std::string &game_title
     impl_->ge_vs = make_shader(shaders[0], SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
     impl_->ge_ps = make_shader(shaders[1], SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
     impl_->post_vs = make_shader(shaders[2], SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
-    impl_->post_ps = make_shader(shaders[3], SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1);
+    impl_->post_ps = make_shader(shaders[3], SDL_GPU_SHADERSTAGE_FRAGMENT, 5, 1);
     impl_->ui_vs = make_shader(shaders[4], SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
     impl_->ui_ps = make_shader(shaders[5], SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
+
+    {
+        std::span<const std::byte> comp_code = std::as_bytes(std::span{kFlowCompSpv});
+#if defined(P2_HAS_D3D12_GPU)
+        if (d3d12) comp_code = std::as_bytes(std::span{kFlowCompDxil});
+#endif
+        SDL_GPUComputePipelineCreateInfo cpi{};
+        cpi.code = reinterpret_cast<const Uint8 *>(comp_code.data());
+        cpi.code_size = comp_code.size();
+        cpi.entrypoint = "main";
+        cpi.format = shader_format;
+        cpi.num_samplers = 4;
+        cpi.num_readwrite_storage_textures = 1;
+        cpi.num_uniform_buffers = 1;
+        cpi.threadcount_x = 8;
+        cpi.threadcount_y = 8;
+        cpi.threadcount_z = 1;
+        impl_->flow_cs = SDL_CreateGPUComputePipeline(dev, &cpi);
+    }
 
     if (!impl_->ge_vs || !impl_->ge_ps || !impl_->post_vs || !impl_->post_ps || !impl_->ui_vs || !impl_->ui_ps) {
         std::cerr << "[" << driver_name << "] Shader creation failed: " << SDL_GetError() << '\n';
@@ -931,20 +997,28 @@ bool SdlGpuBackend::initialize(SDL_Window *window, const std::string &game_title
     const std::uint32_t white_px = 0xFFFFFFFFu;
     impl_->white_tex = impl_->upload_rgba_texture(&white_px, 1, 1);
 
-    std::array<std::uint32_t, 128 * 64> atlas{};
-    for (int ch = 0; ch < 95; ++ch) {
-        const int gx = (ch % 16) * 8;
-        const int gy = (ch / 16) * 8;
-        for (int row = 0; row < 8; ++row) {
-            const std::uint8_t bits = kFont8x8[static_cast<std::size_t>(ch)][static_cast<std::size_t>(row)];
-            for (int col = 0; col < 8; ++col) {
-                const std::uint8_t c = ((bits >> (7 - col)) & 1u) ? 255u : 0u;
-                atlas[static_cast<std::size_t>(gy + row) * 128u + static_cast<std::size_t>(gx + col)] =
-                    0xFF000000u | c | (static_cast<std::uint32_t>(c) << 8u) | (static_cast<std::uint32_t>(c) << 16u);
-            }
-        }
+    {
+        SDL_GPUTextureCreateInfo mci{};
+        mci.type = SDL_GPU_TEXTURETYPE_2D;
+        mci.format = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
+        mci.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        mci.width = 1u;
+        mci.height = 1u;
+        mci.layer_count_or_depth = 1u;
+        mci.num_levels = 1u;
+        mci.sample_count = SDL_GPU_SAMPLECOUNT_1;
+        impl_->zero_mask_tex = SDL_CreateGPUTexture(dev, &mci);
     }
-    impl_->font_tex = impl_->upload_rgba_texture(atlas.data(), 128, 64);
+
+    {
+        std::vector<std::uint32_t> smaa_lut;
+        generate_smaa_area_lut(smaa_lut);
+        impl_->smaa_area_tex = impl_->upload_rgba_texture(smaa_lut.data(), kSmaaAreaLutW, kSmaaAreaLutH);
+    }
+
+    std::vector<std::uint32_t> font_atlas;
+    build_overlay_font_atlas_rgba(kFont8x8, font_atlas);
+    impl_->font_tex = impl_->upload_rgba_texture(font_atlas.data(), kOverlayFontAtlasW, kOverlayFontAtlasH);
 
     std::vector<std::uint32_t> black_edram(kNativeW * kNativeH, 0xFF000000u);
     impl_->edram_tex = impl_->upload_rgba_texture(black_edram.data(), static_cast<int>(kNativeW), static_cast<int>(kNativeH));
@@ -955,7 +1029,8 @@ bool SdlGpuBackend::initialize(SDL_Window *window, const std::string &game_title
     impl_->post_xfer = SDL_CreateGPUTransferBuffer(dev, &pti);
     if (!impl_->post_pipeline || !impl_->ui_pipeline || !impl_->post_vb || !impl_->post_xfer ||
         !impl_->samp_nearest_wrap || !impl_->samp_nearest_clamp || !impl_->samp_linear_wrap ||
-        !impl_->samp_linear_clamp || !impl_->white_tex || !impl_->font_tex || !impl_->edram_tex) {
+        !impl_->samp_linear_clamp || !impl_->white_tex || !impl_->zero_mask_tex ||
+        !impl_->smaa_area_tex || !impl_->font_tex || !impl_->edram_tex) {
         std::cerr << "[" << driver_name << "] Renderer resource creation failed: " << SDL_GetError() << '\n';
 #if defined(P2_ANDROID_APP)
         SDL_LogError(SDL_LOG_CATEGORY_RENDER, "%s Renderer resource creation failed: %s", driver_name, SDL_GetError());
@@ -993,6 +1068,7 @@ void SdlGpuBackend::shutdown() {
     for (auto &[addr, rt] : impl_->targets) {
         (void)addr;
         if (rt.color != nullptr) SDL_ReleaseGPUTexture(impl_->dev, rt.color);
+        if (rt.mask != nullptr) SDL_ReleaseGPUTexture(impl_->dev, rt.mask);
         if (rt.depth != nullptr) SDL_ReleaseGPUTexture(impl_->dev, rt.depth);
     }
     impl_->targets.clear();
@@ -1003,6 +1079,7 @@ void SdlGpuBackend::shutdown() {
     impl_->ge_pipelines.clear();
     if (impl_->post_pipeline != nullptr) { SDL_ReleaseGPUGraphicsPipeline(impl_->dev, impl_->post_pipeline); impl_->post_pipeline = nullptr; }
     if (impl_->ui_pipeline != nullptr) { SDL_ReleaseGPUGraphicsPipeline(impl_->dev, impl_->ui_pipeline); impl_->ui_pipeline = nullptr; }
+    if (impl_->flow_cs != nullptr) { SDL_ReleaseGPUComputePipeline(impl_->dev, impl_->flow_cs); impl_->flow_cs = nullptr; }
     if (impl_->ge_vs != nullptr) { SDL_ReleaseGPUShader(impl_->dev, impl_->ge_vs); impl_->ge_vs = nullptr; }
     if (impl_->ge_ps != nullptr) { SDL_ReleaseGPUShader(impl_->dev, impl_->ge_ps); impl_->ge_ps = nullptr; }
     if (impl_->post_vs != nullptr) { SDL_ReleaseGPUShader(impl_->dev, impl_->post_vs); impl_->post_vs = nullptr; }
@@ -1014,6 +1091,8 @@ void SdlGpuBackend::shutdown() {
     if (impl_->samp_linear_wrap != nullptr) { SDL_ReleaseGPUSampler(impl_->dev, impl_->samp_linear_wrap); impl_->samp_linear_wrap = nullptr; }
     if (impl_->samp_linear_clamp != nullptr) { SDL_ReleaseGPUSampler(impl_->dev, impl_->samp_linear_clamp); impl_->samp_linear_clamp = nullptr; }
     if (impl_->white_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->white_tex); impl_->white_tex = nullptr; }
+    if (impl_->zero_mask_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->zero_mask_tex); impl_->zero_mask_tex = nullptr; }
+    if (impl_->smaa_area_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->smaa_area_tex); impl_->smaa_area_tex = nullptr; }
     if (impl_->font_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->font_tex); impl_->font_tex = nullptr; }
     if (impl_->edram_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->edram_tex); impl_->edram_tex = nullptr; }
     if (impl_->prev_scene_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->prev_scene_tex); impl_->prev_scene_tex = nullptr; }
@@ -1039,6 +1118,7 @@ void SdlGpuBackend::shutdown() {
     SDL_DestroyGPUDevice(impl_->dev);
     impl_->dev = nullptr;
     impl_->active_scene_tex = nullptr;
+    impl_->active_mask_tex = nullptr;
     impl_->active_scene_w = static_cast<int>(kNativeW);
     impl_->active_scene_h = static_cast<int>(kNativeH);
     impl_->prev_scene_w = 0;
@@ -1081,7 +1161,7 @@ void SdlGpuBackend::update_settings(const HwGpuSettings &settings) {
                            (settings_.prompt_style != settings.prompt_style);
     const bool vsync_dirty = (settings_.vsync != settings.vsync);
     settings_ = settings;
-    settings_.internal_scale = std::clamp(settings_.internal_scale, 1, 4);
+    settings_.internal_scale = std::clamp(settings_.internal_scale, 1, 6);
     tex_pack_.set_enabled(settings_.hd_textures);
     if (active()) {
         if (tex_dirty) {
@@ -1113,8 +1193,38 @@ void SdlGpuBackend::on_window_resized() {
 }
 
 void SdlGpuBackend::apply_transfer(const psprecomp::GuestMemory &memory, const BlockTransfer &transfer) {
+#if !defined(P2_HAS_SDL3) || !defined(P2_HAS_VULKAN_GPU)
     (void)memory;
     (void)transfer;
+#else
+    (void)memory;
+    if (!active() || transfer.width == 0u || transfer.height == 0u) return;
+    const std::uint32_t src_addr = transfer.source & 0x1FFFFFFFu;
+    const std::uint32_t dst_addr = transfer.destination & 0x1FFFFFFFu;
+    auto sit = impl_->targets.find(src_addr);
+    auto dit = impl_->targets.find(dst_addr);
+    if (sit == impl_->targets.end() || dit == impl_->targets.end()) return;
+    if (sit->second.color == nullptr || dit->second.color == nullptr || sit->second.w != dit->second.w || sit->second.h != dit->second.h) return;
+    const int scale = settings_.internal_scale;
+    const Uint32 sx = static_cast<Uint32>(transfer.source_x) * static_cast<Uint32>(scale);
+    const Uint32 sy = static_cast<Uint32>(transfer.source_y) * static_cast<Uint32>(scale);
+    const Uint32 dx = static_cast<Uint32>(transfer.destination_x) * static_cast<Uint32>(scale);
+    const Uint32 dy = static_cast<Uint32>(transfer.destination_y) * static_cast<Uint32>(scale);
+    const Uint32 cw = static_cast<Uint32>(transfer.width) * static_cast<Uint32>(scale);
+    const Uint32 ch = static_cast<Uint32>(transfer.height) * static_cast<Uint32>(scale);
+    if (sx + cw > static_cast<Uint32>(sit->second.w) || sy + ch > static_cast<Uint32>(sit->second.h) ||
+        dx + cw > static_cast<Uint32>(dit->second.w) || dy + ch > static_cast<Uint32>(dit->second.h)) return;
+    impl_->flush_queued_ge_draws();
+    if (SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(impl_->dev)) {
+        SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cb);
+        SDL_GPUTextureLocation sl{sit->second.color, 0, 0, sx, sy, 0};
+        SDL_GPUTextureLocation dl{dit->second.color, 0, 0, dx, dy, 0};
+        SDL_CopyGPUTextureToTexture(cp, &sl, &dl, cw, ch, 1u, false);
+        SDL_EndGPUCopyPass(cp);
+        SDL_SubmitGPUCommandBuffer(cb);
+        dit->second.drawn_this_frame = true;
+    }
+#endif
 }
 
 void SdlGpuBackend::apply_draw(const psprecomp::GuestMemory &memory, const DrawCall &call) {
@@ -1287,6 +1397,27 @@ void SdlGpuBackend::apply_draw(const psprecomp::GuestMemory &memory, const DrawC
     d.ubo.flags1[3] = call.alpha_test.mask;
     d.ubo.flags2[0] = static_cast<std::uint32_t>(blend.source_scale);
     d.ubo.flags2[1] = blend.double_alpha ? 1u : 0u;
+    const bool is_video_quad = has_tex && call.texture.width >= 480u && call.texture.height >= 240u &&
+                               call.texture.format == TextureFormat::Rgba8888;
+    bool is_fullscreen_through = false;
+    const bool is_rt_src = has_tex && impl_->targets.contains(call.texture.address & 0x1FFFFFFFu);
+    if (!call.clear_mode && call.through && has_tex && !is_video_quad && !is_rt_src && !call.vertices.empty()) {
+        float min_x = call.vertices[0].position[0], max_x = min_x;
+        float min_y = call.vertices[0].position[1], max_y = min_y;
+        bool all_black = (call.texture.function == 0u);
+        for (const auto &vt : call.vertices) {
+            min_x = std::min(min_x, vt.position[0]);
+            max_x = std::max(max_x, vt.position[0]);
+            min_y = std::min(min_y, vt.position[1]);
+            max_y = std::max(max_y, vt.position[1]);
+            if ((vt.color & 0x00FFFFFFu) != 0u) all_black = false;
+        }
+        const float bw = max_x - min_x;
+        const float bh = max_y - min_y;
+        is_fullscreen_through = (bw >= 400.0f && bh >= 220.0f) || (bh >= 240.0f) || (bw >= 440.0f) ||
+                                (all_black && bw >= 200.0f && bh >= 110.0f);
+    }
+    d.ubo.flags2[2] = (!call.clear_mode && call.through && has_tex && !is_video_quad && !is_rt_src && !is_fullscreen_through) ? 1u : 0u;
     if (has_tex) {
         if (call.through) {
             d.ubo.tex_xform[0] = 1.0f / static_cast<float>(std::max(1, tex->orig_w));
@@ -1309,6 +1440,8 @@ void SdlGpuBackend::begin_display_frame(std::uint32_t fb_addr,
 #else
     if (!active()) return;
 
+    SDL_GPUTexture *copy_src = nullptr;
+    int copy_w = 0, copy_h = 0;
     if (impl_->active_scene_tex != nullptr && impl_->active_scene_w > 0 && impl_->active_scene_h > 0) {
         if (impl_->prev_scene_tex == nullptr || impl_->prev_scene_w != impl_->active_scene_w ||
             impl_->prev_scene_h != impl_->active_scene_h) {
@@ -1326,32 +1459,24 @@ void SdlGpuBackend::begin_display_frame(std::uint32_t fb_addr,
             impl_->prev_scene_w = impl_->active_scene_w;
             impl_->prev_scene_h = impl_->active_scene_h;
         }
-        if (impl_->prev_scene_tex != nullptr) {
-            SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(impl_->dev);
-            if (cb != nullptr) {
-                SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cb);
-                SDL_GPUTextureLocation src_loc{impl_->active_scene_tex, 0, 0, 0, 0, 0};
-                SDL_GPUTextureLocation dst_loc{impl_->prev_scene_tex, 0, 0, 0, 0, 0};
-                SDL_CopyGPUTextureToTexture(cp, &src_loc, &dst_loc,
-                    static_cast<Uint32>(impl_->active_scene_w), static_cast<Uint32>(impl_->active_scene_h), 1u, false);
-                SDL_EndGPUCopyPass(cp);
-                SDL_SubmitGPUCommandBuffer(cb);
-                impl_->have_prev_scene = true;
-            }
-        }
+        copy_src = impl_->active_scene_tex;
+        copy_w = impl_->active_scene_w;
+        copy_h = impl_->active_scene_h;
     }
 
-    // Snapshot the previous image before queued draws can reuse its render target.
-    impl_->flush_queued_ge_draws();
+    // Fold the previous-frame snapshot copy into the same command buffer as queued GE draws!
+    impl_->flush_queued_ge_draws(copy_src, copy_w, copy_h);
     const std::uint32_t norm = fb_addr & 0x1FFFFFFFu;
     auto it = impl_->targets.find(norm);
     if (it != impl_->targets.end() && it->second.drawn_this_frame && it->second.color != nullptr) {
         impl_->active_scene_tex = it->second.color;
+        impl_->active_mask_tex = it->second.mask;
         impl_->active_scene_w = it->second.w;
         impl_->active_scene_h = it->second.h;
     } else if (impl_->edram_tex != nullptr) {
         (void)impl_->update_rgba_texture(impl_->edram_tex, fallback(), static_cast<int>(kNativeW), static_cast<int>(kNativeH));
         impl_->active_scene_tex = impl_->edram_tex;
+        impl_->active_mask_tex = impl_->zero_mask_tex;
         impl_->active_scene_w = static_cast<int>(kNativeW);
         impl_->active_scene_h = static_cast<int>(kNativeH);
     }
@@ -1432,7 +1557,7 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
     const float effective_t = (frame_gen_mode != 0 && impl_->have_prev_scene && impl_->prev_scene_w == src_w &&
                                impl_->prev_scene_h == src_h)
         ? std::clamp(interp_t, 0.0f, 1.0f) : 1.0f;
-    const bool is_interp = effective_t < 0.999f;
+    const bool is_interp = effective_t < 0.999f || settings_.fg_debug != 0;
     const bool need_fg_pass = (impl_->active_scene_tex != nullptr) && is_interp &&
                               impl_->ensure_post_tex(impl_->fg_tex, impl_->fg_w, impl_->fg_h, src_w, src_h);
     const int active_aa = (settings_.shader_preset == 1 && settings_.aa_mode == 0) ? 1 : settings_.aa_mode;
@@ -1478,6 +1603,7 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         }
     }
 
+    SDL_GPUTexture *mask_tex = (impl_->active_mask_tex != nullptr) ? impl_->active_mask_tex : impl_->zero_mask_tex;
     const auto run_pass = [&](SDL_GPUTexture *target, int vp_w, int vp_h, bool clear_target,
                               Uint32 first_vertex, SDL_GPUTexture *tex0, SDL_GPUTexture *tex1,
                               SDL_GPUTexture *tex2, SDL_GPUSampler *samp, const SdlPostConstants &pc) {
@@ -1494,12 +1620,14 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         SDL_GPUBufferBinding vbb{impl_->post_vb, first_vertex * static_cast<Uint32>(sizeof(SdlPostVertex))};
         SDL_BindGPUVertexBuffers(rp, 0u, &vbb, 1u);
         SDL_PushGPUFragmentUniformData(impl_->frame_cmd, 0u, &pc, sizeof(pc));
-        SDL_GPUTextureSamplerBinding binds[3] = {
+        SDL_GPUTextureSamplerBinding binds[5] = {
             {tex0, samp},
             {tex1 != nullptr ? tex1 : tex0, samp},
             {tex2 != nullptr ? tex2 : tex0, tex2 != nullptr ? impl_->samp_linear_clamp : samp},
+            {mask_tex, impl_->samp_nearest_clamp},
+            {impl_->smaa_area_tex, impl_->samp_linear_clamp},
         };
-        SDL_BindGPUFragmentSamplers(rp, 0u, binds, 3u);
+        SDL_BindGPUFragmentSamplers(rp, 0u, binds, 5u);
         SDL_DrawGPUPrimitives(rp, 6u, 1u, 0u, 0u);
         SDL_EndGPURenderPass(rp);
     };
@@ -1523,11 +1651,24 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
     const float max_mv_uv = 0.08f;
     const float aa_active_f = (active_aa > 0) ? 1.0f : 0.0f;
     const float internal_scale_f = static_cast<float>(settings_.internal_scale);
+    const float rcas_override_f = (settings_.rcas_sharpness >= 0) ? (static_cast<float>(settings_.rcas_sharpness) / 100.0f) : -1.0f;
+    const float aa_strength_f = std::clamp(static_cast<float>(settings_.aa_strength) / 100.0f, 0.5f, 1.5f);
+    const float ui_protect_f = settings_.ui_mask_protect ? 1.0f : 0.0f;
+    const float fg_debug_f = static_cast<float>(std::clamp(settings_.fg_debug, 0, 2));
+    const auto fill_extra = [&](SdlPostConstants &c) {
+        c.aa_info[0] = internal_scale_f;
+        c.aa_info[1] = aa_active_f;
+        c.aa_info[2] = max_mv_uv;
+        c.extra_info[0] = rcas_override_f;
+        c.extra_info[1] = aa_strength_f;
+        c.extra_info[2] = ui_protect_f;
+        c.extra_info[3] = fg_debug_f;
+    };
 
     if (need_fg_pass) {
         SDL_GPUTexture *flow_for_fg = impl_->active_scene_tex;
         int effective_fg_mode = frame_gen_mode;
-        if (frame_gen_mode == 1) {
+        if ((frame_gen_mode == 1 || settings_.fg_debug == 1) && impl_->have_prev_scene) {
             const int coarse_w = std::max(30, src_w / 16);
             const int coarse_h = std::max(17, src_h / 16);
             const int fine_w = std::max(60, src_w / 8);
@@ -1535,40 +1676,73 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
             const bool flow_resized = (impl_->flow_coarse_w != coarse_w || impl_->flow_coarse_h != coarse_h ||
                                        impl_->flow_raw_w != fine_w || impl_->flow_raw_h != fine_h ||
                                        impl_->flow_w != fine_w || impl_->flow_h != fine_h);
+            const bool use_cs = (impl_->flow_cs != nullptr);
             const bool flow_ok =
-                impl_->ensure_post_tex(impl_->flow_coarse_tex, impl_->flow_coarse_w, impl_->flow_coarse_h, coarse_w, coarse_h) &&
-                impl_->ensure_post_tex(impl_->flow_raw_tex, impl_->flow_raw_w, impl_->flow_raw_h, fine_w, fine_h) &&
-                impl_->ensure_post_tex(impl_->flow_tex, impl_->flow_w, impl_->flow_h, fine_w, fine_h);
+                impl_->ensure_post_tex(impl_->flow_coarse_tex, impl_->flow_coarse_w, impl_->flow_coarse_h, coarse_w, coarse_h, use_cs) &&
+                impl_->ensure_post_tex(impl_->flow_raw_tex, impl_->flow_raw_w, impl_->flow_raw_h, fine_w, fine_h, use_cs) &&
+                impl_->ensure_post_tex(impl_->flow_tex, impl_->flow_w, impl_->flow_h, fine_w, fine_h, use_cs);
             if (flow_ok) {
                 if (impl_->flow_dirty || flow_resized) {
-                    SdlPostConstants fc{};
-                    fc.src_info[0] = 1.0f / static_cast<float>(src_w);
-                    fc.src_info[1] = 1.0f / static_cast<float>(src_h);
-                    fc.src_info[2] = static_cast<float>(src_w);
-                    fc.src_info[3] = static_cast<float>(src_h);
-                    fc.out_info[0] = static_cast<float>(coarse_w);
-                    fc.out_info[1] = static_cast<float>(coarse_h);
-                    fc.out_info[2] = static_cast<float>(settings_.shader_preset);
-                    fc.out_info[3] = effective_t;
-                    fc.fsr_info[0] = static_cast<float>(settings_.texture_filter);
-                    fc.fsr_info[1] = 1.0f;
-                    fc.fsr_info[2] = 4.0f;
-                    fc.fsr_info[3] = sharp;
-                    fc.aa_info[0] = internal_scale_f;
-                    fc.aa_info[1] = aa_active_f;
-                    fc.aa_info[2] = max_mv_uv;
-                    run_pass(impl_->flow_coarse_tex, coarse_w, coarse_h, false, 0u,
-                        stage_tex, impl_->prev_scene_tex, impl_->prev_scene_tex, impl_->samp_linear_clamp, fc);
+                    if (use_cs) {
+                        const auto dispatch_flow = [&](SDL_GPUTexture *out_t, int ow, int oh, int mode, SDL_GPUTexture *aux_t) {
+                            SDL_GPUStorageTextureReadWriteBinding rw{};
+                            rw.texture = out_t;
+                            rw.cycle = true;
+                            SDL_GPUComputePass *cp = SDL_BeginGPUComputePass(impl_->frame_cmd, &rw, 1u, nullptr, 0u);
+                            if (cp == nullptr) return;
+                            SDL_BindGPUComputePipeline(cp, impl_->flow_cs);
+                            SDL_GPUTextureSamplerBinding sbs[4] = {
+                                {stage_tex, impl_->samp_linear_clamp},
+                                {impl_->prev_scene_tex, impl_->samp_linear_clamp},
+                                {aux_t, impl_->samp_linear_clamp},
+                                {mask_tex, impl_->samp_nearest_clamp},
+                            };
+                            SDL_BindGPUComputeSamplers(cp, 0u, sbs, 4u);
+                            SdlFlowConstants fc{};
+                            fc.src_info[0] = 1.0f / static_cast<float>(src_w);
+                            fc.src_info[1] = 1.0f / static_cast<float>(src_h);
+                            fc.src_info[2] = static_cast<float>(src_w);
+                            fc.src_info[3] = static_cast<float>(src_h);
+                            fc.out_info[0] = static_cast<float>(ow);
+                            fc.out_info[1] = static_cast<float>(oh);
+                            fc.out_info[2] = static_cast<float>(mode);
+                            fc.out_info[3] = max_mv_uv;
+                            fc.extra_info[0] = ui_protect_f;
+                            SDL_PushGPUComputeUniformData(impl_->frame_cmd, 0u, &fc, sizeof(fc));
+                            SDL_DispatchGPUCompute(cp, static_cast<Uint32>((ow + 7) / 8), static_cast<Uint32>((oh + 7) / 8), 1u);
+                            SDL_EndGPUComputePass(cp);
+                        };
+                        dispatch_flow(impl_->flow_coarse_tex, coarse_w, coarse_h, 0, impl_->prev_scene_tex);
+                        dispatch_flow(impl_->flow_raw_tex, fine_w, fine_h, 1, impl_->flow_coarse_tex);
+                        dispatch_flow(impl_->flow_tex, fine_w, fine_h, 2, impl_->flow_raw_tex);
+                    } else {
+                        SdlPostConstants fc{};
+                        fc.src_info[0] = 1.0f / static_cast<float>(src_w);
+                        fc.src_info[1] = 1.0f / static_cast<float>(src_h);
+                        fc.src_info[2] = static_cast<float>(src_w);
+                        fc.src_info[3] = static_cast<float>(src_h);
+                        fc.out_info[0] = static_cast<float>(coarse_w);
+                        fc.out_info[1] = static_cast<float>(coarse_h);
+                        fc.out_info[2] = static_cast<float>(settings_.shader_preset);
+                        fc.out_info[3] = effective_t;
+                        fc.fsr_info[0] = static_cast<float>(settings_.texture_filter);
+                        fc.fsr_info[1] = 1.0f;
+                        fc.fsr_info[2] = 4.0f;
+                        fc.fsr_info[3] = sharp;
+                        fill_extra(fc);
+                        run_pass(impl_->flow_coarse_tex, coarse_w, coarse_h, false, 0u,
+                            stage_tex, impl_->prev_scene_tex, impl_->prev_scene_tex, impl_->samp_linear_clamp, fc);
 
-                    fc.out_info[0] = static_cast<float>(fine_w);
-                    fc.out_info[1] = static_cast<float>(fine_h);
-                    fc.fsr_info[2] = 5.0f;
-                    run_pass(impl_->flow_raw_tex, fine_w, fine_h, false, 0u,
-                        stage_tex, impl_->prev_scene_tex, impl_->flow_coarse_tex, impl_->samp_linear_clamp, fc);
+                        fc.out_info[0] = static_cast<float>(fine_w);
+                        fc.out_info[1] = static_cast<float>(fine_h);
+                        fc.fsr_info[2] = 5.0f;
+                        run_pass(impl_->flow_raw_tex, fine_w, fine_h, false, 0u,
+                            stage_tex, impl_->prev_scene_tex, impl_->flow_coarse_tex, impl_->samp_linear_clamp, fc);
 
-                    fc.fsr_info[2] = 6.0f;
-                    run_pass(impl_->flow_tex, fine_w, fine_h, false, 0u,
-                        stage_tex, impl_->prev_scene_tex, impl_->flow_raw_tex, impl_->samp_linear_clamp, fc);
+                        fc.fsr_info[2] = 6.0f;
+                        run_pass(impl_->flow_tex, fine_w, fine_h, false, 0u,
+                            stage_tex, impl_->prev_scene_tex, impl_->flow_raw_tex, impl_->samp_linear_clamp, fc);
+                    }
                     impl_->flow_dirty = false;
                 }
                 flow_for_fg = impl_->flow_tex;
@@ -1590,11 +1764,10 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         pc.fsr_info[1] = static_cast<float>(effective_fg_mode);
         pc.fsr_info[2] = 3.0f;
         pc.fsr_info[3] = sharp;
-        pc.aa_info[0] = internal_scale_f;
-        pc.aa_info[1] = aa_active_f;
-        pc.aa_info[2] = max_mv_uv;
+        fill_extra(pc);
         run_pass(impl_->fg_tex, src_w, src_h, false, 0u,
-            stage_tex, impl_->prev_scene_tex, flow_for_fg, impl_->samp_linear_clamp, pc);
+            stage_tex, impl_->prev_scene_tex != nullptr ? impl_->prev_scene_tex : stage_tex,
+            flow_for_fg, impl_->samp_linear_clamp, pc);
         stage_tex = impl_->fg_tex;
     }
 
@@ -1612,9 +1785,7 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         pc.fsr_info[1] = static_cast<float>(active_aa);
         pc.fsr_info[2] = 0.0f;
         pc.fsr_info[3] = sharp;
-        pc.aa_info[0] = internal_scale_f;
-        pc.aa_info[1] = aa_active_f;
-        pc.aa_info[2] = max_mv_uv;
+        fill_extra(pc);
         run_pass(impl_->aa_tex, src_w, src_h, false, 0u,
             stage_tex, stage_tex, nullptr, impl_->samp_linear_clamp, pc);
         stage_tex = impl_->aa_tex;
@@ -1640,9 +1811,7 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         pc.fsr_info[1] = 0.0f;
         pc.fsr_info[2] = 1.0f;
         pc.fsr_info[3] = sharp;
-        pc.aa_info[0] = internal_scale_f;
-        pc.aa_info[1] = aa_active_f;
-        pc.aa_info[2] = max_mv_uv;
+        fill_extra(pc);
         run_pass(impl_->upscale_tex, dst_iw, dst_ih, false, 6u,
             stage_tex, stage_tex, nullptr, impl_->samp_linear_clamp, pc);
         stage_tex = impl_->upscale_tex;
@@ -1663,9 +1832,7 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
     pc.fsr_info[1] = 0.0f;
     pc.fsr_info[2] = 2.0f;
     pc.fsr_info[3] = sharp;
-    pc.aa_info[0] = internal_scale_f;
-    pc.aa_info[1] = aa_active_f;
-    pc.aa_info[2] = max_mv_uv;
+    fill_extra(pc);
     SDL_GPUSampler *samp = (settings_.texture_filter == 0)
         ? impl_->samp_nearest_clamp : impl_->samp_linear_clamp;
     run_pass(impl_->present_offscreen, out_w_, out_h_, true, 12u, stage_tex, stage_tex, nullptr, samp, pc);
@@ -1724,15 +1891,17 @@ void SdlGpuBackend::draw_text(float x, float y, const char *text, std::uint8_t r
         const unsigned char c = static_cast<unsigned char>(*p);
         if (c >= 0x20u && c <= 0x7Eu) {
             const int idx = static_cast<int>(c - 0x20u);
-            const float u0 = static_cast<float>((idx % 16) * 8) / 128.0f;
-            const float v0 = static_cast<float>((idx / 16) * 8) / 64.0f;
-            const float u1 = u0 + 8.0f / 128.0f;
-            const float v1 = v0 + 8.0f / 64.0f;
+            const float cell_u = static_cast<float>(kOverlayFontCell) / static_cast<float>(kOverlayFontAtlasW);
+            const float cell_v = static_cast<float>(kOverlayFontCell) / static_cast<float>(kOverlayFontAtlasH);
+            const float u0 = static_cast<float>(idx % kOverlayFontCols) * cell_u;
+            const float v0 = static_cast<float>(idx / kOverlayFontCols) * cell_v;
+            const float u1 = u0 + cell_u;
+            const float v1 = v0 + cell_v;
 
             const float x0 = (cx / impl_->ui_logical_w) * 2.0f - 1.0f;
             const float x1 = ((cx + 8.0f) / impl_->ui_logical_w) * 2.0f - 1.0f;
-            const float y0 = 1.0f - (y / impl_->ui_logical_h) * 2.0f;
-            const float y1 = 1.0f - ((y + 8.0f) / impl_->ui_logical_h) * 2.0f;
+            const float y0 = 1.0f - ((y - 1.0f) / impl_->ui_logical_h) * 2.0f;
+            const float y1 = 1.0f - ((y + 9.0f) / impl_->ui_logical_h) * 2.0f;
 
             impl_->ui_verts.push_back({x0, y0, u0, v0, col});
             impl_->ui_verts.push_back({x1, y0, u1, v0, col});
@@ -1786,7 +1955,7 @@ void SdlGpuBackend::flush_overlay() {
             SDL_BindGPUGraphicsPipeline(rp, impl_->ui_pipeline);
             SDL_GPUBufferBinding vbb{impl_->ui_vb, 0};
             SDL_BindGPUVertexBuffers(rp, 0u, &vbb, 1u);
-            SDL_GPUTextureSamplerBinding tb_samp{impl_->font_tex, impl_->samp_nearest_clamp};
+            SDL_GPUTextureSamplerBinding tb_samp{impl_->font_tex, impl_->samp_linear_clamp};
             SDL_BindGPUFragmentSamplers(rp, 0u, &tb_samp, 1u);
             SDL_DrawGPUPrimitives(rp, static_cast<Uint32>(impl_->ui_verts.size()), 1u, 0u, 0u);
             SDL_EndGPURenderPass(rp);
