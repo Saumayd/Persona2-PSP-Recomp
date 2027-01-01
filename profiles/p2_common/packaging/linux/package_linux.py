@@ -139,7 +139,7 @@ def build_deb(stage_root: Path, deb_version: str, out_path: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", default="v1.2.1", help="Release version label (e.g. v1.2.1)")
+    parser.add_argument("--version", default="v1.2.2", help="Release version label (e.g. v1.2.2)")
     parser.add_argument("--ref", default="HEAD", help="Git ref to archive")
     parser.add_argument("--out", type=Path, required=True, help="Output directory")
     parser.add_argument("--deb", action="store_true", help="Also build an amd64 .deb via dpkg-deb")

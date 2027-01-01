@@ -195,7 +195,7 @@ def download_sdl3_source(cache: Path, entry: dict) -> Path:
         part = Path(temporary) / name
         with p2_mods.urlopen(
             entry["url"],
-            headers={"User-Agent": "Persona2Recompiler/1.2.1"},
+            headers={"User-Agent": "Persona2Recompiler/1.2.2"},
             timeout=120,
         ) as stream, part.open("wb") as output:
             total = 0

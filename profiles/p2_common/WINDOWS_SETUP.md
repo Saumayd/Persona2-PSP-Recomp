@@ -140,6 +140,6 @@ unsigned open-source binaries compiled on GitHub Actions, which can occasionally
 trigger heuristic detections in Microsoft Defender. Before running any release:
 
 - Verify the ZIP checksum against the published `.sha256` file:
-  `Get-FileHash .\Persona2-PSP-Recompiler-v1.2.1-win64.zip -Algorithm SHA256`
+  `Get-FileHash .\Persona2-PSP-Recompiler-v1.2.2-win64.zip -Algorithm SHA256`
 - You can inspect and compile the launcher yourself from `source/profiles/p2_common/tools/SetupLauncher.cs` using the built-in .NET Framework `csc.exe`.
 - If Defender quarantines a verified release, you can submit the file as a false positive to [Microsoft Security Intelligence](https://www.microsoft.com/en-us/wdsi/filesubmission).
