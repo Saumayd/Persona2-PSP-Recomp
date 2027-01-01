@@ -1,22 +1,27 @@
-PERSONA 2  /  Linux Desktop  /  v1.2.3
+PERSONA 2  /  Linux Desktop  /  v1.2.4
 
 Builds Persona 2: Innocent Sin and Eternal Punishment natively on 64-bit Linux
 from your own PSP ISO files. No game data is bundled.
 
-What's new in Linux v1.2.3
-- Native FSR 3.1-style multi-pass hierarchical optical flow frame generation
-  (coarse 1/16 -> fine 1/8 -> bilateral smooth -> disocclusion-aware warp,
-  scene-cut detection, static UI lock) with dynamic 30/60->120/144/240/Auto Hz.
-- Stable 120 Hz pacing (Windows high-resolution waitable timer, 4x3 scene-cut
-  check, skipped redundant 1:1 upscale pass) on Vulkan and Direct3D 11.
-- 8 scale-aware anti-aliasing options in F1 -> Video -> Anti-Aliasing (P2_AA=0..7):
-  Off, FXAA 3.11, DLAA+Diag, MLAA, SMAA 1x, NFAA Dual, CMAA 2.0, SMAA 2x Ultra.
+What's new in Linux v1.2.4
+- Shared-memory compute optical flow (p2_flow.comp, 10x10 tiled) on Vulkan/D3D12
+  and D3D11 (cs_5_0), with automatic fragment-pass fallback.
+- 2-MRT UI-vs-3D mask protection (R8_UNORM) keeping 2D HUD, dialogue, and sprites
+  protected from optical-flow warping, AA, and RCAS (excluding clears/blits/video).
+- Analytic Jimenez-style SMAA Area LUT (160x80 RGBA8) for SMAA 1x & SMAA 2x Ultra.
+- Crisp high-DPI 512x192 overlay font atlas (Consolas on Windows, smooth fallback
+  on Linux), plus 120-sample FPS+Graph sparkline (show_fps_hud=0/1/2).
+- New Video controls & live hotkeys: RCAS Sharpness (0-100%), AA Strength (50-150%),
+  UI Mask Protect, FG Debug View (Motion Vectors / UI Mask), internal scale 1x-6x,
+  F2 (cycle Frame Gen), and F3 (cycle AA).
+- Linux clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME) frame pacing, GPU-to-GPU
+  RT blits, folded Vulkan snapshot copy, and D3D11 ALLOW_TEARING above panel Hz.
+- Native FSR 3.1-style multi-pass optical flow FG with dynamic 30/60->120/144/240/
+  Auto Hz pacing and 8 scale-aware AA modes (Off, FXAA 3.11, DLAA+Diag, MLAA,
+  SMAA 1x, NFAA Dual, CMAA 2.0, SMAA 2x Ultra).
 - Eternal Punishment quick-build optimization (-O1 default) & O(1) HD texture
   lookup caching (#45), manual HD texture pack installer (#43), opt-in C++ code
   mod loader (#44), and automatic SDL3 3.4.16 source fallback.
-- Multi-pass FSR 1.0 upscaler (12-tap EASU / 4-tap RGSS downsample / output-space RCAS).
-- 6 antialiasing options in F1 -> Video -> Anti-Aliasing (P2_AA=0..5):
-  Off, FXAA Quality, DLAA, MLAA, SMAA 1x (default), and NFAA (Normal Filter).
 - Mobile Filter tab Anti-Aliasing & 2D Filter controls on Android builds.
 - HD texture pack loading separated from opt-in HD Detail 2x smoothing.
 - Optional patches in both GUI and CLI: French v1.2.1 + French HD UI add-on,
@@ -27,8 +32,8 @@ What's new in Linux v1.2.3
 - Test Vulkan / Test SW safe-video launchers alongside Play and Open folder.
 
 Easiest setup on Debian and Ubuntu
-Open Persona2-Linux-Desktop-v1.2.3-amd64.deb in your software installer (or run
-`sudo apt install ./Persona2-Linux-Desktop-v1.2.3-amd64.deb`), then launch
+Open Persona2-Linux-Desktop-v1.2.4-amd64.deb in your software installer (or run
+`sudo apt install ./Persona2-Linux-Desktop-v1.2.4-amd64.deb`), then launch
 "Persona 2 Recompiler" from your applications menu. When libsdl3-dev is not in
 your distro repos, the builder automatically downloads, SHA-256 verifies, and
 compiles SDL3 3.4.16 locally into ~/.local/share/Persona2Recompiler/Toolchain.

@@ -12,11 +12,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Persona2-PSP-Recomp Contributors"
             VALUE "FileDescription", "Persona 2 PSP Disc Inspector"
-            VALUE "FileVersion", "1.2.3.0"
+            VALUE "FileVersion", "1.2.4.0"
             VALUE "LegalCopyright", "MIT License - Persona2-PSP-Recomp Contributors"
             VALUE "OriginalFilename", "DiscInspector.exe"
             VALUE "ProductName", "Persona 2 PSP Recompiler"
-            VALUE "ProductVersion", "1.2.3.0"
+            VALUE "ProductVersion", "1.2.4.0"
         END
     END
     BLOCK "VarFileInfo"
