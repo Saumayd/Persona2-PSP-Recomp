@@ -4,10 +4,12 @@ layout(location = 0) in vec2 in_uv;
 
 layout(set = 2, binding = 0) uniform sampler2D tex_curr;
 layout(set = 2, binding = 1) uniform sampler2D tex_prev;
+layout(set = 2, binding = 2) uniform sampler2D tex_aux;
 layout(set = 3, binding = 0) uniform PostConstants {
     vec4 src_info; // xy: 1/src_w, 1/src_h, zw: src_w, src_h
     vec4 out_info; // xy: dst_w, dst_h, z: shader_preset, w: interp_t
     vec4 fsr_info; // x: filter_mode (0:Near,1:Lin,2:FSR1 Bal,3:FSR1 Ultra,4:FSR1+AA), y: frame_gen_mode / aa_mode, z: pass_mode, w: rcas_sharp
+    vec4 aa_info;  // x: internal_scale (1..4), y: aa_active (0/1), z: max_mv_uv, w: aux_w_rcp_scale
 };
 
 layout(location = 0) out vec4 out_target;
@@ -24,44 +26,226 @@ vec3 sample_prev(vec2 uv) {
     return textureLod(tex_prev, uv, 0.0).rgb;
 }
 
-vec2 estimate_mv(vec2 uv, vec2 rcp) {
-    vec3 cC = sample_src(uv);
-    vec3 p0 = sample_prev(uv);
-    if (dot(abs(cC - p0), vec3(1.0)) < 0.018) {
-        return vec2(0.0);
+vec4 sample_aux(vec2 uv) {
+    return textureLod(tex_aux, uv, 0.0);
+}
+
+// Signed square-root encoding gives crisp <0.1px precision near zero while reaching +-64-80px fast pans in RGBA8.
+vec2 encode_mv(vec2 mv_uv, float max_mv) {
+    vec2 n = clamp(mv_uv / max(max_mv, 1e-5), vec2(-1.0), vec2(1.0));
+    return sign(n) * sqrt(abs(n)) * 0.5 + 0.5;
+}
+
+vec2 decode_mv(vec2 enc, float max_mv) {
+    vec2 s = enc * 2.0 - 1.0;
+    return sign(s) * (s * s) * max_mv;
+}
+
+float patch_sad_3x3(vec2 uv_c, vec2 uv_p, vec2 step_uv) {
+    float sad = 0.0;
+    for (int oy = -1; oy <= 1; ++oy) {
+        for (int ox = -1; ox <= 1; ++ox) {
+            vec2 o = vec2(float(ox), float(oy)) * step_uv;
+            vec3 dc = abs(sample_src(uv_c + o) - sample_prev(uv_p + o));
+            sad += dot(dc, vec3(0.30, 0.59, 0.11)) + 0.15 * max(dc.r, max(dc.g, dc.b));
+        }
     }
-    vec3 cE = sample_src(uv + vec2(rcp.x, 0.0));
-    vec3 cS = sample_src(uv + vec2(0.0, rcp.y));
-    float best_sad = dot(abs(cC - p0), vec3(1.0)) * 0.85;
+    return sad * (1.0 / 9.0);
+}
+
+// pass_mode == 4: Coarse bidirectional optical flow (1/16 res, wide multi-ring search up to +-80px at 1080p).
+vec4 compute_coarse_flow(vec2 uv, vec2 rcp) {
+    float max_mv = max(aa_info.z, 0.045);
+    vec2 patch_step = rcp * 1.5;
+    vec2 step_c = vec2(1.0 / max(out_info.x, 1.0), 1.0 / max(out_info.y, 1.0));
+
+    float best_sad = patch_sad_3x3(uv, uv, patch_step);
     vec2 best_mv = vec2(0.0);
-    const vec2 dirs[8] = vec2[8](
+    // Slight zero-motion prior prevents static HUD, text boxes, and flat skies from drifting.
+    float zero_sad = best_sad;
+    if (zero_sad < 0.015) {
+        return vec4(0.5, 0.5, 1.0, zero_sad);
+    }
+
+    const vec2 ring1[8] = vec2[8](
         vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0),
-        vec2( 2.0,  0.0), vec2(-2.0,  0.0), vec2( 0.0,  2.0), vec2( 0.0, -2.0));
+        vec2( 1.0,  1.0), vec2(-1.0,  1.0), vec2( 1.0, -1.0), vec2(-1.0, -1.0));
+    const float radii[3] = float[3](1.0, 2.0, 4.0);
+    for (int ri = 0; ri < 3; ++ri) {
+        float rad = radii[ri];
+        float bias = 0.004 * rad;
+        for (int i = 0; i < 8; ++i) {
+            vec2 mv = ring1[i] * step_c * rad;
+            if (max(abs(mv.x), abs(mv.y)) > max_mv) continue;
+            float sad = patch_sad_3x3(uv, uv + mv, patch_step) + bias;
+            if (sad < best_sad) {
+                best_sad = sad;
+                best_mv = mv;
+            }
+        }
+    }
+    // One local refinement ring around the best coarse hit.
+    vec2 base_mv = best_mv;
     for (int i = 0; i < 8; ++i) {
-        vec2 mv = dirs[i] * rcp;
-        vec3 pC = sample_prev(uv + mv);
-        vec3 pE = sample_prev(uv + mv + vec2(rcp.x, 0.0));
-        vec3 pS = sample_prev(uv + mv + vec2(0.0, rcp.y));
-        float sad = (dot(abs(cC - pC), vec3(1.0)) +
-                     dot(abs(cE - pE) + abs(cS - pS), vec3(0.5))) * 0.55;
+        vec2 mv = base_mv + ring1[i] * step_c * 0.5;
+        if (max(abs(mv.x), abs(mv.y)) > max_mv) continue;
+        float sad = patch_sad_3x3(uv, uv + mv, patch_step) + 0.002;
         if (sad < best_sad) {
             best_sad = sad;
             best_mv = mv;
         }
     }
-    return best_mv;
+
+    float conf = clamp(1.0 - best_sad * 2.2, 0.0, 1.0);
+    return vec4(encode_mv(best_mv, max_mv), conf, clamp(zero_sad, 0.0, 1.0));
 }
 
-vec3 read_frame(vec2 uv, vec2 rcp) {
-    if (out_info.w < 0.999) {
-        float t = out_info.w;
-        if (int(round(fsr_info.y)) == 1) {
-            vec2 mv = estimate_mv(uv, rcp);
-            return mix(sample_prev(uv + mv * t), sample_src(uv - mv * (1.0 - t)), t);
-        }
-        return mix(sample_prev(uv), sample_src(uv), t);
+// pass_mode == 5: Fine optical flow refinement from coarse predictors + spatial candidates (1/8 res).
+vec4 compute_fine_flow(vec2 uv, vec2 rcp) {
+    float max_mv = max(aa_info.z, 0.045);
+    vec2 step_f = vec2(1.0 / max(out_info.x, 1.0), 1.0 / max(out_info.y, 1.0));
+    vec2 patch_step = rcp * 1.25;
+
+    float zero_sad = patch_sad_3x3(uv, uv, patch_step);
+    if (zero_sad < 0.013) {
+        return vec4(0.5, 0.5, 1.0, zero_sad);
     }
-    return sample_src(uv);
+
+    float best_sad = zero_sad;
+    vec2 best_mv = vec2(0.0);
+
+    // Evaluate coarse predictor and 4 cardinal coarse neighbors (propagates fast moving objects cleanly).
+    const vec2 cand_offs[5] = vec2[5](
+        vec2(0.0, 0.0), vec2(2.0, 0.0), vec2(-2.0, 0.0), vec2(0.0, 2.0), vec2(0.0, -2.0));
+    for (int ci = 0; ci < 5; ++ci) {
+        vec4 c_raw = sample_aux(uv + cand_offs[ci] * step_f);
+        vec2 cmv = decode_mv(c_raw.xy, max_mv);
+        float penalty = (ci == 0) ? 0.001 : 0.006;
+        float sad = patch_sad_3x3(uv, uv + cmv, patch_step) + penalty;
+        if (sad < best_sad) {
+            best_sad = sad;
+            best_mv = cmv;
+        }
+    }
+
+    // Fine 2-scale refinement down to quarter-flow-texel (sub-pixel precision on slow pans).
+    const vec2 dirs[8] = vec2[8](
+        vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0),
+        vec2( 1.0,  1.0), vec2(-1.0,  1.0), vec2( 1.0, -1.0), vec2(-1.0, -1.0));
+    for (int rp = 0; rp < 2; ++rp) {
+        float sc = (rp == 0) ? 0.75 : 0.25;
+        vec2 base_mv = best_mv;
+        for (int i = 0; i < 8; ++i) {
+            vec2 mv = base_mv + dirs[i] * step_f * sc;
+            if (max(abs(mv.x), abs(mv.y)) > max_mv) continue;
+            float sad = patch_sad_3x3(uv, uv + mv, patch_step) + 0.001;
+            if (sad < best_sad) {
+                best_sad = sad;
+                best_mv = mv;
+            }
+        }
+    }
+
+    // Bidirectional consistency confidence: high when warped prev matches curr and improvement beats zero-motion.
+    float gain = clamp((zero_sad - best_sad) * 8.0, 0.0, 1.0);
+    float photo = clamp(1.0 - best_sad * 2.5, 0.0, 1.0);
+    float conf = clamp(mix(photo * 0.5, photo, gain), 0.0, 1.0);
+    return vec4(encode_mv(best_mv, max_mv), conf, clamp(best_sad, 0.0, 1.0));
+}
+
+// pass_mode == 6: Edge-aware 3x3 bilateral spatial smoothing of fine motion field (suppresses shimmer/tearing).
+vec4 smooth_flow(vec2 uv) {
+    float max_mv = max(aa_info.z, 0.045);
+    vec2 step_s = vec2(1.0 / max(out_info.x, 1.0), 1.0 / max(out_info.y, 1.0));
+    vec4 center_raw = sample_aux(uv);
+    vec2 c_mv = decode_mv(center_raw.xy, max_mv);
+    float c_luma = luma(sample_src(uv));
+
+    vec2 acc = c_mv * (1.2 + center_raw.z);
+    float wsum = 1.2 + center_raw.z;
+    float conf_acc = center_raw.z;
+    float conf_w = 1.0;
+
+    for (int oy = -1; oy <= 1; ++oy) {
+        for (int ox = -1; ox <= 1; ++ox) {
+            if (ox == 0 && oy == 0) continue;
+            vec2 nuv = uv + vec2(float(ox), float(oy)) * step_s;
+            vec4 nr = sample_aux(nuv);
+            vec2 nmv = decode_mv(nr.xy, max_mv);
+            float nl = luma(sample_src(nuv));
+            float wl = exp(-abs(nl - c_luma) * 14.0);
+            float wv = exp(-length(nmv - c_mv) * 40.0);
+            float w = wl * (0.35 + 0.65 * wv) * (0.2 + nr.z);
+            acc += nmv * w;
+            wsum += w;
+            conf_acc += nr.z * wl;
+            conf_w += wl;
+        }
+    }
+    vec2 smooth_mv = acc / max(wsum, 1e-4);
+    float smooth_conf = conf_acc / max(conf_w, 1e-4);
+    return vec4(encode_mv(smooth_mv, max_mv), clamp(smooth_conf, 0.0, 1.0), center_raw.w);
+}
+
+// Sparse global frame difference detects camera cuts, battle flashes, and menu transitions (zero readback).
+bool is_scene_cut() {
+    float diff_sum = 0.0;
+    for (int gy = 0; gy < 4; ++gy) {
+        for (int gx = 0; gx < 6; ++gx) {
+            vec2 guv = vec2((float(gx) + 0.5) / 6.0, (float(gy) + 0.5) / 4.0);
+            diff_sum += abs(luma(sample_src(guv)) - luma(sample_prev(guv)));
+        }
+    }
+    return (diff_sum * (1.0 / 24.0)) > 0.24;
+}
+
+// pass_mode == 3: FSR 3.1-style disocclusion-aware bidirectional synthesis + UI safety + scene-cut gating.
+vec3 read_frame(vec2 uv, vec2 rcp) {
+    vec3 curr_raw = sample_src(uv);
+    if (out_info.w >= 0.999) {
+        return curr_raw;
+    }
+    float t = clamp(out_info.w, 0.0, 1.0);
+    vec3 prev_raw = sample_prev(uv);
+    int mode = int(round(fsr_info.y));
+    if (mode != 1) {
+        return mix(prev_raw, curr_raw, t);
+    }
+
+    if (is_scene_cut()) {
+        return (t < 0.5) ? prev_raw : curr_raw;
+    }
+
+    float max_mv = max(aa_info.z, 0.045);
+    vec4 flow = sample_aux(uv);
+    vec2 mv = decode_mv(flow.xy, max_mv);
+    float conf = flow.z;
+
+    // Static HUD / dialogue / UI protection: untouched crisp pixels never shimmer or warp.
+    float static_diff = dot(abs(curr_raw - prev_raw), vec3(0.30, 0.59, 0.11));
+    if (static_diff < 0.015 && max(abs(mv.x), abs(mv.y)) < (rcp.x * 1.5)) {
+        return curr_raw;
+    }
+
+    // Bidirectional warp using motion vector pointing curr(uv) -> prev(uv + mv).
+    vec2 uv_p = clamp(uv + mv * t, vec2(0.0), vec2(1.0));
+    vec2 uv_c = clamp(uv - mv * (1.0 - t), vec2(0.0), vec2(1.0));
+    vec3 p_w = sample_prev(uv_p);
+    vec3 c_w = sample_src(uv_c);
+
+    vec3 warped = mix(p_w, c_w, t);
+    float warp_err = dot(abs(p_w - c_w), vec3(0.30, 0.59, 0.11));
+
+    // Disocclusion / low-confidence rejection: fall back cleanly toward the temporally closer real frame.
+    float disocc = smoothstep(0.07, 0.24, warp_err);
+    float trust = conf * (1.0 - disocc);
+    vec3 closer = (t < 0.5) ? prev_raw : curr_raw;
+    vec3 out_col = mix(closer, warped, clamp(trust, 0.0, 1.0));
+
+    // Soft neighborhood anti-ghosting clamp against real frames.
+    vec3 n_min = min(min(p_w, c_w), min(prev_raw, curr_raw));
+    vec3 n_max = max(max(p_w, c_w), max(prev_raw, curr_raw));
+    return clamp(out_col, n_min, n_max);
 }
 
 // Quality edge-search FXAA (cardinal + diagonal 3x3, second-derivative orientation, endpoint search).
@@ -212,13 +396,13 @@ float morph_trap_area(int dIn, int span) {
 }
 
 float morph_edge_weight(vec2 uv, vec2 normal, vec2 tangent, bool smaa) {
-    float thr = smaa ? 0.055 : 0.065;
-    int maxSteps = smaa ? 12 : 10;
+    float thr = smaa ? 0.045 : 0.055;
+    int maxSteps = smaa ? 16 : 12;
     if (!morph_has_edge(uv, uv + normal, smaa, thr)) return 0.0;
 
     int dl = 0;
     bool lIn = false, lOut = false;
-    for (int il = 1; il <= 12; ++il) {
+    for (int il = 1; il <= 16; ++il) {
         if (il > maxSteps) break;
         vec2 prev = uv - tangent * float(il - 1);
         vec2 p = uv - tangent * float(il);
@@ -230,7 +414,7 @@ float morph_edge_weight(vec2 uv, vec2 normal, vec2 tangent, bool smaa) {
     }
     int dr = 0;
     bool rIn = false, rOut = false;
-    for (int ir = 1; ir <= 12; ++ir) {
+    for (int ir = 1; ir <= 16; ++ir) {
         if (ir > maxSteps) break;
         vec2 prev = uv + tangent * float(ir - 1);
         vec2 p = uv + tangent * float(ir);
@@ -433,6 +617,18 @@ void main() {
     int pass_mode = int(round(fsr_info.z));
     vec2 rcp = src_info.xy;
 
+    if (pass_mode == 4) {
+        out_target = compute_coarse_flow(in_uv, rcp);
+        return;
+    }
+    if (pass_mode == 5) {
+        out_target = compute_fine_flow(in_uv, rcp);
+        return;
+    }
+    if (pass_mode == 6) {
+        out_target = smooth_flow(in_uv);
+        return;
+    }
     if (pass_mode == 3) {
         out_target = vec4(read_frame(in_uv, rcp), 1.0);
         return;
@@ -440,20 +636,25 @@ void main() {
 
     if (pass_mode == 0) {
         int aa_mode = int(round(fsr_info.y));
+        // Scale AA sampling stride at 3x/4x internal resolution so blocky PSP 2D staircases
+        // actually smooth out instead of shifting sub-pixel fractions of a 4px block.
+        float aa_stride = clamp(aa_info.x * 0.5, 1.0, 2.0);
+        vec2 aa_rcp = rcp * aa_stride;
         if (aa_mode <= 0) {
             out_target = vec4(sample_src(in_uv), 1.0);
         } else if (aa_mode == 2) {
-            out_target = vec4(apply_dlaa(in_uv, rcp), 1.0);
+            out_target = vec4(apply_dlaa(in_uv, aa_rcp), 1.0);
         } else if (aa_mode == 3) {
-            out_target = vec4(apply_morph_aa(in_uv, rcp, false), 1.0);
+            out_target = vec4(apply_morph_aa(in_uv, aa_rcp, false), 1.0);
         } else if (aa_mode == 4) {
-            out_target = vec4(apply_morph_aa(in_uv, rcp, true), 1.0);
+            out_target = vec4(apply_morph_aa(in_uv, aa_rcp, true), 1.0);
         } else if (aa_mode == 5) {
-            out_target = vec4(apply_nfaa(in_uv, rcp), 1.0);
+            out_target = vec4(apply_nfaa(in_uv, aa_rcp), 1.0);
         } else {
-            float rel_thresh = (filt == 4) ? 0.083 : 0.125;
-            float sub_amt = (filt == 4) ? 0.50 : (preset == 1 && filt < 2 ? 0.55 : 0.30);
-            out_target = vec4(apply_fxaa_quality(in_uv, rcp, rel_thresh, sub_amt), 1.0);
+            float fxaa_stride = clamp(aa_info.x * 0.375, 1.0, 1.5);
+            float rel_thresh = (filt == 4) ? 0.0625 : 0.095;
+            float sub_amt = (filt == 4) ? 0.58 : (preset == 1 && filt < 2 ? 0.58 : 0.42);
+            out_target = vec4(apply_fxaa_quality(in_uv, rcp * fxaa_stride, rel_thresh, sub_amt), 1.0);
         }
         return;
     }
@@ -475,13 +676,14 @@ void main() {
         return;
     }
 
-    // pass_mode == 2: final RCAS (in output pixel space) + color post-processing presets.
+    // pass_mode == 2: final RCAS (gentler when AA is active so RCAS doesn't undo edge smoothing) + color presets.
     vec3 col;
+    float rcas_sharp = (aa_info.y > 0.5) ? (fsr_info.w * 0.45) : fsr_info.w;
     if (filt == 0) {
         vec2 snap = (floor(in_uv * src_info.zw) + 0.5) * rcp;
         col = sample_src(snap);
     } else if (filt >= 2) {
-        col = apply_rcas(in_uv, rcp, fsr_info.w);
+        col = apply_rcas(in_uv, rcp, rcas_sharp);
     } else if (out_info.x < src_info.z - 0.5 || out_info.y < src_info.w - 0.5) {
         col = apply_downsample_rgss(in_uv, src_info.zw, out_info.xy, rcp);
     } else {

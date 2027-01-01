@@ -283,7 +283,7 @@ constexpr float kPanelH = 278.0f;
     case 0: return "Off";
     case 2: return "Blend Smooth";
     case 1:
-    default: return "FSR 3 Motion FG";
+    default: return "FSR 3.1 Optical Flow";
     }
 }
 
@@ -292,6 +292,9 @@ constexpr float kPanelH = 278.0f;
     case 1: return "60 FPS";
     case 2: return "120 FPS";
     case 3: return "Unlocked";
+    case 4: return "144 FPS";
+    case 5: return "240 FPS";
+    case 6: return "Auto (Monitor Hz)";
     case 0:
     default: return "30 FPS (Native)";
     }
@@ -302,6 +305,9 @@ constexpr float kPanelH = 278.0f;
     case 1: return "60 Hz";
     case 2: return "120 Hz";
     case 3: return "Unlocked";
+    case 4: return "144 Hz";
+    case 5: return "240 Hz";
+    case 6: return "Auto Hz";
     case 0:
     default: return "30 Hz";
     }
@@ -626,7 +632,7 @@ void SdlHost::load_config() {
         else if (key == "texture_filter") settings_.texture_filter = std::clamp(val, 0, 4);
         else if (key == "aa_mode") settings_.aa_mode = std::clamp(val, 0, 5);
         else if (key == "frame_gen") settings_.frame_gen = std::clamp(val, 0, 2);
-        else if (key == "framerate_mode") settings_.framerate_mode = std::clamp(val, 0, 3);
+        else if (key == "framerate_mode") settings_.framerate_mode = std::clamp(val, 0, 6);
         else if (key == "sim_speed_mode") settings_.sim_speed_mode = std::clamp(val, 0, 1);
         else if (key == "turbo_speed") settings_.turbo_speed = std::clamp(val, 0, 2);
         else if (key == "focus_loss_mode") settings_.focus_loss_mode = std::clamp(val, 0, 3);
@@ -745,6 +751,25 @@ void SdlHost::save_config(bool force_user_save) const {
 #endif
 }
 
+double SdlHost::query_monitor_hz() const noexcept {
+#if defined(P2_HAS_SDL3)
+    if (window_ != nullptr) {
+        const SDL_DisplayID disp = SDL_GetDisplayForWindow(window_);
+        if (disp != 0) {
+            if (const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(disp); dm != nullptr && dm->refresh_rate >= 29.0f) {
+                return std::clamp(static_cast<double>(dm->refresh_rate), 30.0, 240.0);
+            }
+        }
+    }
+#endif
+    return 60.0;
+}
+
+bool SdlHost::use_display_schedule() const noexcept {
+    if (settings_.framerate_mode == 3) return false;
+    return lock_30hz_ && (settings_.sim_speed_mode == 0 || (settings_.frame_gen > 0 && target_hz_ > 30.0));
+}
+
 void SdlHost::apply_framerate_setting() {
     switch (settings_.framerate_mode) {
     case 1:
@@ -758,6 +783,18 @@ void SdlHost::apply_framerate_setting() {
     case 3:
         target_hz_ = 60.0;
         lock_30hz_ = false;
+        break;
+    case 4:
+        target_hz_ = 144.0;
+        lock_30hz_ = true;
+        break;
+    case 5:
+        target_hz_ = 240.0;
+        lock_30hz_ = true;
+        break;
+    case 6:
+        target_hz_ = query_monitor_hz();
+        lock_30hz_ = true;
         break;
     case 0:
     default:
@@ -1372,6 +1409,7 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
         skip_auto_save_ = true;
     }
     if (std::getenv("P2_SW_GPU") != nullptr) { settings_.gpu_backend = 0; skip_auto_save_ = true; }
+    if (std::getenv("P2_D3D11") != nullptr) { settings_.gpu_backend = 1; skip_auto_save_ = true; }
     if (std::getenv("P2_VULKAN") != nullptr) { settings_.gpu_backend = 2; skip_auto_save_ = true; }
     if (const char *scale_env = std::getenv("P2_INTERNAL_SCALE"); scale_env != nullptr && scale_env[0] != '\0') {
         settings_.internal_scale = std::clamp(std::atoi(scale_env), 1, 4);
@@ -1384,6 +1422,18 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
     }
     if (const char *aa_env = std::getenv("P2_AA"); aa_env != nullptr && aa_env[0] != '\0') {
         settings_.aa_mode = std::clamp(std::atoi(aa_env), 0, 5);
+        skip_auto_save_ = true;
+    }
+    if (const char *fg_env = std::getenv("P2_FRAME_GEN"); fg_env != nullptr && fg_env[0] != '\0') {
+        settings_.frame_gen = std::clamp(std::atoi(fg_env), 0, 2);
+        skip_auto_save_ = true;
+    }
+    if (const char *fps_env = std::getenv("P2_DISPLAY_FPS"); fps_env != nullptr && fps_env[0] != '\0') {
+        settings_.framerate_mode = std::clamp(std::atoi(fps_env), 0, 6);
+        skip_auto_save_ = true;
+    }
+    if (const char *filt_env = std::getenv("P2_TEX_FILTER"); filt_env != nullptr && filt_env[0] != '\0') {
+        settings_.texture_filter = std::clamp(std::atoi(filt_env), 0, 4);
         skip_auto_save_ = true;
     }
     if (const char *shader_env = std::getenv("P2_SHADER"); shader_env != nullptr && shader_env[0] != '\0') {
@@ -1547,7 +1597,7 @@ void SdlHost::adjust_menu_item(int index, int delta) {
         case kTab0Upscaler: settings_.texture_filter = wrap_index(settings_.texture_filter, delta, 5); break;
         case kTab0AntiAliasing: settings_.aa_mode = wrap_index(settings_.aa_mode, delta, 6); break;
         case kTab0FrameGen: settings_.frame_gen = wrap_index(settings_.frame_gen, delta, 3); break;
-        case kTab0DisplayFps: settings_.framerate_mode = wrap_index(settings_.framerate_mode, delta, 4); break;
+        case kTab0DisplayFps: settings_.framerate_mode = wrap_index(settings_.framerate_mode, delta, 7); break;
         case kTab0ResetDefaults:
             settings_ = DisplaySettings{};
             resize_win = true;
@@ -2809,12 +2859,22 @@ void SdlHost::render_overlay(int backend_kind) {
     if (!settings_open_) {
         if (settings_.show_fps_hud) {
             char hud_txt[128];
+            const double guest_hz = 1'000'000.0 / std::max(1.0, static_cast<double>(display_schedule_.guest_period().count()));
+            const bool fg_active = use_display_schedule() && settings_.frame_gen > 0 && target_hz_ > guest_hz + 5.0;
             if (active_backend_ > 0) {
-                std::snprintf(hud_txt, sizeof(hud_txt), "%.1f FPS | %s %dx%s%s",
-                    measured_fps_, gpu_backend_tag(active_backend_),
-                    settings_.internal_scale,
-                    settings_.xbrz_scale >= 2 ? " | 2D-FX" : "",
-                    settings_.shader_preset > 0 ? " | Shd" : "");
+                if (fg_active) {
+                    std::snprintf(hud_txt, sizeof(hud_txt), "%.1f FPS FG (%.0f->%.0f) | %s %dx%s%s",
+                        measured_fps_, guest_hz, target_hz_, gpu_backend_tag(active_backend_),
+                        settings_.internal_scale,
+                        settings_.xbrz_scale >= 2 ? " | 2D" : "",
+                        settings_.shader_preset > 0 ? " | Shd" : "");
+                } else {
+                    std::snprintf(hud_txt, sizeof(hud_txt), "%.1f FPS | %s %dx%s%s",
+                        measured_fps_, gpu_backend_tag(active_backend_),
+                        settings_.internal_scale,
+                        settings_.xbrz_scale >= 2 ? " | 2D-FX" : "",
+                        settings_.shader_preset > 0 ? " | Shd" : "");
+                }
             } else {
                 const bool fsr_on = settings_.texture_filter >= 2;
                 std::snprintf(hud_txt, sizeof(hud_txt), "%.1f FPS | %s%s",
@@ -3294,16 +3354,15 @@ void SdlHost::emit_display_frame(float interpolation, bool allow_vsync, bool sch
 }
 
 std::optional<DisplaySchedule::Time> SdlHost::service_display_tick() {
-    if (!active() || !have_latched_scene_ || !lock_30hz_ || settings_.sim_speed_mode != 0) return std::nullopt;
+    if (!active() || !have_latched_scene_ || !use_display_schedule()) return std::nullopt;
     const auto due = display_schedule_.next();
     if (!due || *due > DisplaySchedule::Clock::now()) return due;
 
     pump_events();
-    if (last_pad_.quit_requested || !lock_30hz_ || settings_.sim_speed_mode != 0) return std::nullopt;
+    if (last_pad_.quit_requested || !use_display_schedule()) return std::nullopt;
     const auto period = DisplaySchedule::Period{static_cast<std::int64_t>(1'000'000.0 / target_hz_)};
     if (const auto slot = display_schedule_.take_due(DisplaySchedule::Clock::now(), period)) {
-        constexpr auto guest_period = DisplaySchedule::Period{33'333};
-        emit_display_frame(display_schedule_.interpolation(*slot, period, guest_period), settings_.vsync, true);
+        emit_display_frame(display_schedule_.interpolation_auto(*slot, period), settings_.vsync, true);
     }
     return display_schedule_.next();
 }
@@ -3388,14 +3447,13 @@ void SdlHost::present_frame(const psprecomp::GuestMemory &memory, std::uint32_t 
         prev_frame_rgba_.swap(latched_frame_rgba_);
         latched_frame_rgba_ = frame_rgba_;
         have_prev_frame_ = prev_frame_rgba_.size() == latched_frame_rgba_.size();
-        if (have_prev_frame_ && target_hz_ > 30.0 && settings_.frame_gen == 1 &&
-            lock_30hz_ && settings_.sim_speed_mode == 0) {
+        if (have_prev_frame_ && target_hz_ > 30.0 && settings_.frame_gen == 1 && use_display_schedule()) {
             interpolator_.prepare_motion(prev_frame_rgba_.data(), latched_frame_rgba_.data(),
                 static_cast<int>(kPspWidth), static_cast<int>(kPspHeight));
         }
     }
     have_latched_scene_ = true;
-    if (lock_30hz_ && settings_.sim_speed_mode == 0) {
+    if (use_display_schedule()) {
         display_schedule_.latch(DisplaySchedule::Clock::now());
         (void)service_display_tick();
     } else {
@@ -3419,8 +3477,16 @@ void SdlHost::update_title() {
     } else {
         gfx_tag = settings_.texture_filter >= 2 ? "SW + FSR1" : "SW";
     }
-    std::snprintf(buf, sizeof(buf), "%s | %.1f FPS (%s, %s, %s) | %dx%d | [F1] Settings | %s%s",
-        base_title_.c_str(), measured_fps_, framerate_title_tag(settings_.framerate_mode),
+    const double guest_hz = 1'000'000.0 / std::max(1.0, static_cast<double>(display_schedule_.guest_period().count()));
+    const bool fg_active = use_display_schedule() && settings_.frame_gen > 0 && target_hz_ > guest_hz + 5.0;
+    char fps_tag[64];
+    if (fg_active) {
+        std::snprintf(fps_tag, sizeof(fps_tag), "%.1f FPS FG (%.0fHz base)", measured_fps_, guest_hz);
+    } else {
+        std::snprintf(fps_tag, sizeof(fps_tag), "%.1f FPS", measured_fps_);
+    }
+    std::snprintf(buf, sizeof(buf), "%s | %s (%s, %s, %s) | %dx%d | [F1] Settings | %s%s",
+        base_title_.c_str(), fps_tag, framerate_title_tag(settings_.framerate_mode),
         sim_tag, gfx_tag.c_str(), win_w, win_h, input_.active_controller_summary().c_str(),
         input_.mouse_analog_enabled() ? " [MouseStick]" : "");
     SDL_SetWindowTitle(window_, buf);

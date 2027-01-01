@@ -122,6 +122,7 @@ struct SdlPostConstants {
     float src_info[4]{};
     float out_info[4]{};
     float fsr_info[4]{};
+    float aa_info[4]{};
 };
 
 struct CachedVkTexture {
@@ -258,12 +259,21 @@ struct SdlGpuBackend::Impl {
     SDL_GPUTexture *font_tex{};
     SDL_GPUTexture *edram_tex{};
     SDL_GPUTexture *prev_scene_tex{};
+    SDL_GPUTexture *flow_coarse_tex{};
+    SDL_GPUTexture *flow_raw_tex{};
+    SDL_GPUTexture *flow_tex{};
     SDL_GPUTexture *fg_tex{};
     SDL_GPUTexture *aa_tex{};
     SDL_GPUTexture *upscale_tex{};
     SDL_GPUTexture *present_offscreen{};
     int prev_scene_w{};
     int prev_scene_h{};
+    int flow_coarse_w{};
+    int flow_coarse_h{};
+    int flow_raw_w{};
+    int flow_raw_h{};
+    int flow_w{};
+    int flow_h{};
     int fg_w{};
     int fg_h{};
     int aa_w{};
@@ -272,6 +282,7 @@ struct SdlGpuBackend::Impl {
     int upscale_h{};
     int present_offscreen_w{};
     int present_offscreen_h{};
+    bool flow_dirty{true};
 
     bool ensure_post_tex(SDL_GPUTexture *&tex, int &cur_w, int &cur_h, int req_w, int req_h) {
         if (tex != nullptr && cur_w == req_w && cur_h == req_h) return true;
@@ -828,7 +839,7 @@ bool SdlGpuBackend::initialize(SDL_Window *window, const std::string &game_title
     impl_->ge_vs = make_shader(shaders[0], SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
     impl_->ge_ps = make_shader(shaders[1], SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
     impl_->post_vs = make_shader(shaders[2], SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
-    impl_->post_ps = make_shader(shaders[3], SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
+    impl_->post_ps = make_shader(shaders[3], SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1);
     impl_->ui_vs = make_shader(shaders[4], SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
     impl_->ui_ps = make_shader(shaders[5], SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
 
@@ -1003,6 +1014,9 @@ void SdlGpuBackend::shutdown() {
     if (impl_->font_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->font_tex); impl_->font_tex = nullptr; }
     if (impl_->edram_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->edram_tex); impl_->edram_tex = nullptr; }
     if (impl_->prev_scene_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->prev_scene_tex); impl_->prev_scene_tex = nullptr; }
+    if (impl_->flow_coarse_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->flow_coarse_tex); impl_->flow_coarse_tex = nullptr; }
+    if (impl_->flow_raw_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->flow_raw_tex); impl_->flow_raw_tex = nullptr; }
+    if (impl_->flow_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->flow_tex); impl_->flow_tex = nullptr; }
     if (impl_->fg_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->fg_tex); impl_->fg_tex = nullptr; }
     if (impl_->aa_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->aa_tex); impl_->aa_tex = nullptr; }
     if (impl_->upscale_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->upscale_tex); impl_->upscale_tex = nullptr; }
@@ -1025,6 +1039,12 @@ void SdlGpuBackend::shutdown() {
     impl_->active_scene_h = static_cast<int>(kNativeH);
     impl_->prev_scene_w = 0;
     impl_->prev_scene_h = 0;
+    impl_->flow_coarse_w = 0;
+    impl_->flow_coarse_h = 0;
+    impl_->flow_raw_w = 0;
+    impl_->flow_raw_h = 0;
+    impl_->flow_w = 0;
+    impl_->flow_h = 0;
     impl_->fg_w = 0;
     impl_->fg_h = 0;
     impl_->aa_w = 0;
@@ -1034,6 +1054,7 @@ void SdlGpuBackend::shutdown() {
     impl_->present_offscreen_w = 0;
     impl_->present_offscreen_h = 0;
     impl_->have_prev_scene = false;
+    impl_->flow_dirty = true;
     impl_->frame_swap_tex = nullptr;
     impl_->draw_serial = 0u;
     impl_->ge_vb_bytes = 0u;
@@ -1333,6 +1354,7 @@ void SdlGpuBackend::begin_display_frame(std::uint32_t fb_addr,
         (void)addr;
         rt.drawn_this_frame = false;
     }
+    impl_->flow_dirty = true;
 #endif
 }
 
@@ -1409,7 +1431,7 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
                               impl_->ensure_post_tex(impl_->fg_tex, impl_->fg_w, impl_->fg_h, src_w, src_h);
     const int active_aa = (settings_.shader_preset == 1 && settings_.aa_mode == 0) ? 1 : settings_.aa_mode;
     const bool need_aa_pass = (impl_->active_scene_tex != nullptr) &&
-                              (active_aa > 0 && settings_.texture_filter != 0) &&
+                              (active_aa > 0) &&
                               impl_->ensure_post_tex(impl_->aa_tex, impl_->aa_w, impl_->aa_h, src_w, src_h);
     const bool need_upscale_pass = (impl_->active_scene_tex != nullptr) &&
                                    (settings_.texture_filter >= 2) &&
@@ -1449,7 +1471,7 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
 
     const auto run_pass = [&](SDL_GPUTexture *target, int vp_w, int vp_h, bool clear_target,
                               Uint32 first_vertex, SDL_GPUTexture *tex0, SDL_GPUTexture *tex1,
-                              SDL_GPUSampler *samp, const SdlPostConstants &pc) {
+                              SDL_GPUTexture *tex2, SDL_GPUSampler *samp, const SdlPostConstants &pc) {
         SDL_GPUColorTargetInfo ci{};
         ci.texture = target;
         ci.load_op = clear_target ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_DONT_CARE;
@@ -1463,11 +1485,12 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         SDL_GPUBufferBinding vbb{impl_->post_vb, first_vertex * static_cast<Uint32>(sizeof(SdlPostVertex))};
         SDL_BindGPUVertexBuffers(rp, 0u, &vbb, 1u);
         SDL_PushGPUFragmentUniformData(impl_->frame_cmd, 0u, &pc, sizeof(pc));
-        SDL_GPUTextureSamplerBinding binds[2] = {
+        SDL_GPUTextureSamplerBinding binds[3] = {
             {tex0, samp},
             {tex1 != nullptr ? tex1 : tex0, samp},
+            {tex2 != nullptr ? tex2 : tex0, tex2 != nullptr ? impl_->samp_linear_clamp : samp},
         };
-        SDL_BindGPUFragmentSamplers(rp, 0u, binds, 2u);
+        SDL_BindGPUFragmentSamplers(rp, 0u, binds, 3u);
         SDL_DrawGPUPrimitives(rp, 6u, 1u, 0u, 0u);
         SDL_EndGPURenderPass(rp);
     };
@@ -1488,7 +1511,63 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
     int stage_w = src_w;
     int stage_h = src_h;
 
+    const float max_mv_uv = 0.08f;
+    const float aa_active_f = (active_aa > 0) ? 1.0f : 0.0f;
+    const float internal_scale_f = static_cast<float>(settings_.internal_scale);
+
     if (need_fg_pass) {
+        SDL_GPUTexture *flow_for_fg = impl_->active_scene_tex;
+        int effective_fg_mode = frame_gen_mode;
+        if (frame_gen_mode == 1) {
+            const int coarse_w = std::max(30, src_w / 16);
+            const int coarse_h = std::max(17, src_h / 16);
+            const int fine_w = std::max(60, src_w / 8);
+            const int fine_h = std::max(34, src_h / 8);
+            const bool flow_resized = (impl_->flow_coarse_w != coarse_w || impl_->flow_coarse_h != coarse_h ||
+                                       impl_->flow_raw_w != fine_w || impl_->flow_raw_h != fine_h ||
+                                       impl_->flow_w != fine_w || impl_->flow_h != fine_h);
+            const bool flow_ok =
+                impl_->ensure_post_tex(impl_->flow_coarse_tex, impl_->flow_coarse_w, impl_->flow_coarse_h, coarse_w, coarse_h) &&
+                impl_->ensure_post_tex(impl_->flow_raw_tex, impl_->flow_raw_w, impl_->flow_raw_h, fine_w, fine_h) &&
+                impl_->ensure_post_tex(impl_->flow_tex, impl_->flow_w, impl_->flow_h, fine_w, fine_h);
+            if (flow_ok) {
+                if (impl_->flow_dirty || flow_resized) {
+                    SdlPostConstants fc{};
+                    fc.src_info[0] = 1.0f / static_cast<float>(src_w);
+                    fc.src_info[1] = 1.0f / static_cast<float>(src_h);
+                    fc.src_info[2] = static_cast<float>(src_w);
+                    fc.src_info[3] = static_cast<float>(src_h);
+                    fc.out_info[0] = static_cast<float>(coarse_w);
+                    fc.out_info[1] = static_cast<float>(coarse_h);
+                    fc.out_info[2] = static_cast<float>(settings_.shader_preset);
+                    fc.out_info[3] = effective_t;
+                    fc.fsr_info[0] = static_cast<float>(settings_.texture_filter);
+                    fc.fsr_info[1] = 1.0f;
+                    fc.fsr_info[2] = 4.0f;
+                    fc.fsr_info[3] = sharp;
+                    fc.aa_info[0] = internal_scale_f;
+                    fc.aa_info[1] = aa_active_f;
+                    fc.aa_info[2] = max_mv_uv;
+                    run_pass(impl_->flow_coarse_tex, coarse_w, coarse_h, false, 0u,
+                        stage_tex, impl_->prev_scene_tex, impl_->prev_scene_tex, impl_->samp_linear_clamp, fc);
+
+                    fc.out_info[0] = static_cast<float>(fine_w);
+                    fc.out_info[1] = static_cast<float>(fine_h);
+                    fc.fsr_info[2] = 5.0f;
+                    run_pass(impl_->flow_raw_tex, fine_w, fine_h, false, 0u,
+                        stage_tex, impl_->prev_scene_tex, impl_->flow_coarse_tex, impl_->samp_linear_clamp, fc);
+
+                    fc.fsr_info[2] = 6.0f;
+                    run_pass(impl_->flow_tex, fine_w, fine_h, false, 0u,
+                        stage_tex, impl_->prev_scene_tex, impl_->flow_raw_tex, impl_->samp_linear_clamp, fc);
+                    impl_->flow_dirty = false;
+                }
+                flow_for_fg = impl_->flow_tex;
+            } else {
+                effective_fg_mode = 2; // Fallback cleanly to blend if flow allocation failed.
+            }
+        }
+
         SdlPostConstants pc{};
         pc.src_info[0] = 1.0f / static_cast<float>(src_w);
         pc.src_info[1] = 1.0f / static_cast<float>(src_h);
@@ -1499,11 +1578,14 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         pc.out_info[2] = static_cast<float>(settings_.shader_preset);
         pc.out_info[3] = effective_t;
         pc.fsr_info[0] = static_cast<float>(settings_.texture_filter);
-        pc.fsr_info[1] = static_cast<float>(frame_gen_mode);
+        pc.fsr_info[1] = static_cast<float>(effective_fg_mode);
         pc.fsr_info[2] = 3.0f;
         pc.fsr_info[3] = sharp;
+        pc.aa_info[0] = internal_scale_f;
+        pc.aa_info[1] = aa_active_f;
+        pc.aa_info[2] = max_mv_uv;
         run_pass(impl_->fg_tex, src_w, src_h, false, 0u,
-            stage_tex, impl_->prev_scene_tex, impl_->samp_linear_clamp, pc);
+            stage_tex, impl_->prev_scene_tex, flow_for_fg, impl_->samp_linear_clamp, pc);
         stage_tex = impl_->fg_tex;
     }
 
@@ -1521,8 +1603,11 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         pc.fsr_info[1] = static_cast<float>(active_aa);
         pc.fsr_info[2] = 0.0f;
         pc.fsr_info[3] = sharp;
+        pc.aa_info[0] = internal_scale_f;
+        pc.aa_info[1] = aa_active_f;
+        pc.aa_info[2] = max_mv_uv;
         run_pass(impl_->aa_tex, src_w, src_h, false, 0u,
-            stage_tex, stage_tex, impl_->samp_linear_clamp, pc);
+            stage_tex, stage_tex, nullptr, impl_->samp_linear_clamp, pc);
         stage_tex = impl_->aa_tex;
     }
 
@@ -1540,8 +1625,11 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         pc.fsr_info[1] = 0.0f;
         pc.fsr_info[2] = 1.0f;
         pc.fsr_info[3] = sharp;
+        pc.aa_info[0] = internal_scale_f;
+        pc.aa_info[1] = aa_active_f;
+        pc.aa_info[2] = max_mv_uv;
         run_pass(impl_->upscale_tex, dst_iw, dst_ih, false, 6u,
-            stage_tex, stage_tex, impl_->samp_linear_clamp, pc);
+            stage_tex, stage_tex, nullptr, impl_->samp_linear_clamp, pc);
         stage_tex = impl_->upscale_tex;
         stage_w = dst_iw;
         stage_h = dst_ih;
@@ -1560,9 +1648,12 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
     pc.fsr_info[1] = 0.0f;
     pc.fsr_info[2] = 2.0f;
     pc.fsr_info[3] = sharp;
+    pc.aa_info[0] = internal_scale_f;
+    pc.aa_info[1] = aa_active_f;
+    pc.aa_info[2] = max_mv_uv;
     SDL_GPUSampler *samp = (settings_.texture_filter == 0)
         ? impl_->samp_nearest_clamp : impl_->samp_linear_clamp;
-    run_pass(impl_->present_offscreen, out_w_, out_h_, true, 12u, stage_tex, stage_tex, samp, pc);
+    run_pass(impl_->present_offscreen, out_w_, out_h_, true, 12u, stage_tex, stage_tex, nullptr, samp, pc);
 #endif
 }
 

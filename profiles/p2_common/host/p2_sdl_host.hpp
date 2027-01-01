@@ -86,6 +86,8 @@ private:
     void update_focus_and_speed_state();
     [[nodiscard]] bool is_turbo_active() const noexcept;
     [[nodiscard]] float active_speed_multiplier() const noexcept;
+    [[nodiscard]] bool use_display_schedule() const noexcept;
+    [[nodiscard]] double query_monitor_hz() const noexcept;
     [[nodiscard]] std::string frame_dump_path() const;
     void install_gpu_sinks();
     [[nodiscard]] ControllerFamily resolved_prompt_family() const;
@@ -98,8 +100,8 @@ private:
         int scaling_mode{0};   // 0:Aspect Fit, 1:Integer, 2:Stretch, 3:16:9 Fill (Crop)
         int texture_filter{4}; // 0:Nearest, 1:Linear, 2:FSR 1.0 Balanced, 3:FSR 1.0 Ultra Crisp, 4:FSR 1.0 + Quality AA
         int aa_mode{4};        // 0:Off, 1:FXAA Quality, 2:DLAA (Sharp), 3:MLAA (Morph), 4:SMAA 1x (Color Edge), 5:NFAA (Normal Filter)
-        int frame_gen{1};      // 0:Off, 1:FSR 3 Motion FG, 2:Blend Smooth
-        int framerate_mode{1}; // 0:30 FPS, 1:60 FPS, 2:120 FPS, 3:Unlocked
+        int frame_gen{1};      // 0:Off, 1:FSR 3.1 Optical Flow, 2:Blend Smooth
+        int framerate_mode{1}; // 0:30 FPS, 1:60 FPS, 2:120 FPS, 3:Unlocked, 4:144 FPS, 5:240 FPS, 6:Auto (Monitor Hz)
         int sim_speed_mode{0}; // 0:1.0x Normal (30 Hz), 1:Unlocked
         int turbo_speed{0};    // 0:2x, 1:3x, 2:4x
         int focus_loss_mode{1}; // 0:Keep Running, 1:Mute, 2:Pause, 3:Mute & Pause

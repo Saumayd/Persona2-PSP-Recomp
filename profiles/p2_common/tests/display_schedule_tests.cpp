@@ -32,6 +32,16 @@ int main() {
         if (schedule.take_due(late, period) != late) return 9;
     }
 
+    // Dynamic guest cadence tracking: 60 Hz guest -> 120 Hz display generates t=0.50 midpoints.
+    {
+        DisplaySchedule fg60;
+        const DisplaySchedule::Time t0{};
+        for (int i = 0; i < 16; ++i) fg60.latch(t0 + 16'667us * i);
+        if (std::abs(static_cast<float>(fg60.guest_period().count()) - 16'667.0f) > 500.0f) return 14;
+        const auto mid_t = fg60.interpolation_auto(t0 + 16'667us * 15, 8'333us);
+        if (mid_t < 0.45f || mid_t > 0.55f) return 15;
+    }
+
     p2_psp::DisplayPollGuard polls;
     // Separate readers, even at the same address, must not delay one another.
     if (polls.should_yield(1, 1, 12) || polls.should_yield(1, 2, 12) ||

@@ -46,13 +46,26 @@ public:
     void reset() noexcept {
         next_.reset();
         latch_.reset();
+        last_latch_.reset();
+        guest_period_ = Period{33'333};
     }
 
     void latch(Time now) noexcept {
+        if (last_latch_) {
+            const auto dt = std::chrono::duration_cast<Period>(now - *last_latch_);
+            // Track real guest frame cadence (supports 30 Hz, 60 Hz, or variable rates cleanly).
+            if (dt >= Period{4'000} && dt <= Period{100'000}) {
+                const double blended = static_cast<double>(guest_period_.count()) * 0.75 +
+                                       static_cast<double>(dt.count()) * 0.25;
+                guest_period_ = Period{static_cast<std::int64_t>(blended + 0.5)};
+            }
+        }
+        last_latch_ = now;
         latch_ = now;
         if (!next_) next_ = now;
     }
 
+    [[nodiscard]] Period guest_period() const noexcept { return guest_period_; }
     [[nodiscard]] std::optional<Time> next() const noexcept { return next_; }
 
     [[nodiscard]] std::optional<Time> take_due(Time now, Period period) noexcept {
@@ -69,9 +82,15 @@ public:
         return std::clamp(elapsed / std::chrono::duration<float>(guest_period).count(), 0.0f, 1.0f);
     }
 
+    [[nodiscard]] float interpolation_auto(Time slot, Period display_period) const noexcept {
+        return interpolation(slot, display_period, guest_period_);
+    }
+
 private:
     std::optional<Time> next_;
     std::optional<Time> latch_;
+    std::optional<Time> last_latch_;
+    Period guest_period_{33'333};
 };
 
 } // namespace p2_psp
