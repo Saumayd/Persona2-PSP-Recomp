@@ -88,6 +88,9 @@ enum Tab0Item : int {
     kTab0AaStrength,
     kTab0UiMaskProtect,
     kTab0FrameGen,
+    kTab0FgBaseMode,
+    kTab0FgMult,
+    kTab0FgQuality,
     kTab0FgDebug,
     kTab0DisplayFps,
     kTab0ResetDefaults,
@@ -117,6 +120,9 @@ constexpr std::array<const char *, kTab0ItemCount> kTab0Labels{{
     "AA Strength",
     "UI Mask Protect",
     "Frame Gen",
+    "FG Base Rate",
+    "FG Multiplier",
+    "FG Quality",
     "FG Debug View",
     "Display FPS",
     "Reset Defaults",
@@ -144,10 +150,10 @@ constexpr std::array<const char *, kTab1ItemCount> kTab1Labels{{
 }};
 
 constexpr float kPanelW = 442.0f;
-constexpr float kPanelH = 290.0f;
+constexpr float kPanelH = 310.0f;
 
-[[nodiscard]] float tab_row_step(int tab) noexcept { return tab == 0 ? 12.2f : (tab == 1 ? 12.8f : 14.3f); }
-[[nodiscard]] float tab_row_h(int tab) noexcept { return tab == 0 ? 11.2f : (tab == 1 ? 11.6f : 13.0f); }
+[[nodiscard]] float tab_row_step(int tab) noexcept { return tab == 0 ? 11.4f : (tab == 1 ? 13.6f : 15.2f); }
+[[nodiscard]] float tab_row_h(int tab) noexcept { return tab == 0 ? 10.5f : (tab == 1 ? 12.2f : 13.6f); }
 
 [[nodiscard]] const char *window_mode_label(int mode) noexcept {
     switch (mode) {
@@ -296,6 +302,62 @@ constexpr float kPanelH = 290.0f;
     case 2: return "Blend Smooth";
     case 1:
     default: return "FSR 3.1 Optical Flow";
+    }
+}
+
+[[nodiscard]] const char *fg_base_label(int mode) noexcept {
+    switch (mode) {
+    case 1: return "30 FPS Base";
+    case 2: return "60 FPS Base";
+    case 0:
+    default: return "Auto (Detect)";
+    }
+}
+
+[[nodiscard]] const char *fg_mult_label(int mode) noexcept {
+    switch (mode) {
+    case 1: return "2x (Safe / Smooth)";
+    case 2: return "3x (Balanced)";
+    case 3: return "4x (Max Smooth)";
+    case 0:
+    default: return "Auto (Match Target)";
+    }
+}
+
+[[nodiscard]] const char *fg_quality_label(int mode) noexcept {
+    switch (mode) {
+    case 0: return "Performance (Fast)";
+    case 2: return "Quality (Ultra)";
+    case 1:
+    default: return "Balanced";
+    }
+}
+
+[[nodiscard]] const char *fg_base_short(int mode) noexcept {
+    switch (mode) {
+    case 1: return "30 Base";
+    case 2: return "60 Base";
+    case 0:
+    default: return "Auto";
+    }
+}
+
+[[nodiscard]] const char *fg_mult_short(int mode) noexcept {
+    switch (mode) {
+    case 1: return "2x Safe";
+    case 2: return "3x Bal";
+    case 3: return "4x Max";
+    case 0:
+    default: return "Auto";
+    }
+}
+
+[[nodiscard]] const char *fg_quality_short(int mode) noexcept {
+    switch (mode) {
+    case 0: return "Fast";
+    case 2: return "Quality";
+    case 1:
+    default: return "Balanced";
     }
 }
 
@@ -666,6 +728,9 @@ void SdlHost::load_config() {
         else if (key == "ui_mask_protect") settings_.ui_mask_protect = (val != 0);
         else if (key == "fg_debug") settings_.fg_debug = std::clamp(val, 0, 2);
         else if (key == "frame_gen") settings_.frame_gen = std::clamp(val, 0, 2);
+        else if (key == "fg_base_mode") settings_.fg_base_mode = std::clamp(val, 0, 2);
+        else if (key == "fg_multiplier") settings_.fg_multiplier = std::clamp(val, 0, 3);
+        else if (key == "fg_quality") settings_.fg_quality = std::clamp(val, 0, 2);
         else if (key == "framerate_mode") settings_.framerate_mode = std::clamp(val, 0, 6);
         else if (key == "sim_speed_mode") settings_.sim_speed_mode = std::clamp(val, 0, 1);
         else if (key == "turbo_speed") settings_.turbo_speed = std::clamp(val, 0, 2);
@@ -738,6 +803,9 @@ void SdlHost::save_config(bool force_user_save) const {
             << "ui_mask_protect=" << (settings_.ui_mask_protect ? 1 : 0) << "\n"
             << "fg_debug=" << settings_.fg_debug << "\n"
             << "frame_gen=" << settings_.frame_gen << "\n"
+            << "fg_base_mode=" << settings_.fg_base_mode << "\n"
+            << "fg_multiplier=" << settings_.fg_multiplier << "\n"
+            << "fg_quality=" << settings_.fg_quality << "\n"
             << "framerate_mode=" << settings_.framerate_mode << "\n"
             << "sim_speed_mode=" << settings_.sim_speed_mode << "\n"
             << "turbo_speed=" << settings_.turbo_speed << "\n"
@@ -967,6 +1035,7 @@ void SdlHost::ensure_active_gpu_backend() {
     hw_cfg.aa_strength = settings_.aa_strength;
     hw_cfg.ui_mask_protect = settings_.ui_mask_protect;
     hw_cfg.fg_debug = settings_.fg_debug;
+    hw_cfg.fg_quality = settings_.fg_quality;
     hw_cfg.prompt_style = resolved_gpu_prompt_style();
     hw_cfg.hd_textures = settings_.hd_textures;
     hw_cfg.mods_dir = mods_dir_;
@@ -1496,6 +1565,18 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
         settings_.frame_gen = std::clamp(std::atoi(fg_env), 0, 2);
         skip_auto_save_ = true;
     }
+    if (const char *fgb_env = std::getenv("P2_FG_BASE"); fgb_env != nullptr && fgb_env[0] != '\0') {
+        settings_.fg_base_mode = std::clamp(std::atoi(fgb_env), 0, 2);
+        skip_auto_save_ = true;
+    }
+    if (const char *fgm_env = std::getenv("P2_FG_MULT"); fgm_env != nullptr && fgm_env[0] != '\0') {
+        settings_.fg_multiplier = std::clamp(std::atoi(fgm_env), 0, 3);
+        skip_auto_save_ = true;
+    }
+    if (const char *fgq_env = std::getenv("P2_FG_QUALITY"); fgq_env != nullptr && fgq_env[0] != '\0') {
+        settings_.fg_quality = std::clamp(std::atoi(fgq_env), 0, 2);
+        skip_auto_save_ = true;
+    }
     if (const char *fps_env = std::getenv("P2_DISPLAY_FPS"); fps_env != nullptr && fps_env[0] != '\0') {
         settings_.framerate_mode = std::clamp(std::atoi(fps_env), 0, 6);
         skip_auto_save_ = true;
@@ -1564,7 +1645,9 @@ bool SdlHost::initialize(const std::string &title, double target_hz, psprecomp::
     input_.initialize(false);
     apply_window_and_graphics(false);
     apply_framerate_setting();
-    kernel().set_display_tick_callback([this]() { return this->service_display_tick(); });
+    kernel().set_display_tick_callback([this](bool allow_synthetic) {
+        return this->service_display_tick(allow_synthetic);
+    });
 
     std::cout << "[sdl] Window " << preset.w << "x" << preset.h << " ready ("
               << gpu_backend_label(active_backend_)
@@ -1583,6 +1666,7 @@ void SdlHost::shutdown() {
     active_backend_ = 0;
     backend_initialized_ = false;
     have_latched_scene_ = false;
+    new_guest_frame_ready_ = false;
     pending_gfx_apply_ = false;
     pending_gfx_resize_ = false;
     display_schedule_.reset();
@@ -1668,6 +1752,9 @@ void SdlHost::adjust_menu_item(int index, int delta) {
         case kTab0AaStrength: settings_.aa_strength = std::clamp(settings_.aa_strength + delta * 10, 50, 150); break;
         case kTab0UiMaskProtect: settings_.ui_mask_protect = !settings_.ui_mask_protect; break;
         case kTab0FrameGen: settings_.frame_gen = wrap_index(settings_.frame_gen, delta, 3); break;
+        case kTab0FgBaseMode: settings_.fg_base_mode = wrap_index(settings_.fg_base_mode, delta, 3); break;
+        case kTab0FgMult: settings_.fg_multiplier = wrap_index(settings_.fg_multiplier, delta, 4); break;
+        case kTab0FgQuality: settings_.fg_quality = wrap_index(settings_.fg_quality, delta, 3); break;
         case kTab0FgDebug: settings_.fg_debug = wrap_index(settings_.fg_debug, delta, 3); break;
         case kTab0DisplayFps: settings_.framerate_mode = wrap_index(settings_.framerate_mode, delta, 7); break;
         case kTab0ResetDefaults:
@@ -2943,12 +3030,17 @@ void SdlHost::render_overlay(int backend_kind) {
     if (!settings_open_) {
         if (settings_.show_fps_hud > 0) {
             char hud_txt[128];
-            const double guest_hz = 1'000'000.0 / std::max(1.0, static_cast<double>(display_schedule_.guest_period().count()));
-            const bool fg_active = use_display_schedule() && settings_.frame_gen > 0 && target_hz_ > guest_hz + 5.0;
+            const double detected_hz = 1'000'000.0 / std::max(1.0, static_cast<double>(display_schedule_.guest_period().count()));
+            const double base_hz = (settings_.fg_base_mode == 1) ? 30.0
+                                 : (settings_.fg_base_mode == 2 ? 60.0 : detected_hz);
+            const double eff_target_hz = (settings_.frame_gen > 0 && settings_.fg_multiplier > 0)
+                ? std::min(target_hz_, std::max(base_hz, base_hz * static_cast<double>(settings_.fg_multiplier + 1)))
+                : target_hz_;
+            const bool fg_active = use_display_schedule() && settings_.frame_gen > 0 && eff_target_hz > base_hz + 5.0;
             if (active_backend_ > 0) {
                 if (fg_active) {
                     std::snprintf(hud_txt, sizeof(hud_txt), "%.1f FPS FG (%.0f->%.0f) | %s %dx%s%s",
-                        measured_fps_, guest_hz, target_hz_, gpu_backend_tag(active_backend_),
+                        measured_fps_, base_hz, eff_target_hz, gpu_backend_tag(active_backend_),
                         settings_.internal_scale,
                         settings_.xbrz_scale >= 2 ? " | 2D" : "",
                         settings_.shader_preset > 0 ? " | Shd" : "");
@@ -3084,7 +3176,7 @@ void SdlHost::render_overlay(int backend_kind) {
         const int count = current_tab_item_count();
         const float r_step = tab_row_step(menu_tab_);
         const float r_h = tab_row_h(menu_tab_);
-        const float text_off_y = menu_tab_ < 2 ? 1.1f : 3.0f;
+        const float text_off_y = menu_tab_ == 0 ? 0.6f : (menu_tab_ == 1 ? 1.8f : 3.0f);
         for (int i = 0; i < count; ++i) {
             const float y = m.row_y0 + static_cast<float>(i) * r_step;
             const bool selected = (i == menu_cursor_);
@@ -3127,6 +3219,18 @@ void SdlHost::render_overlay(int backend_kind) {
                 case kTab0AaStrength: std::snprintf(val_buf, sizeof(val_buf), "< %d%% >", settings_.aa_strength); break;
                 case kTab0UiMaskProtect: std::snprintf(val_buf, sizeof(val_buf), "< %s >", settings_.ui_mask_protect ? "On (Crisp 2D)" : "Off"); break;
                 case kTab0FrameGen: std::snprintf(val_buf, sizeof(val_buf), "< %s >", frame_gen_label(settings_.frame_gen)); break;
+                case kTab0FgBaseMode:
+                    if (settings_.frame_gen == 0) std::snprintf(val_buf, sizeof(val_buf), "< %s (FG Off) >", fg_base_short(settings_.fg_base_mode));
+                    else std::snprintf(val_buf, sizeof(val_buf), "< %s >", fg_base_label(settings_.fg_base_mode));
+                    break;
+                case kTab0FgMult:
+                    if (settings_.frame_gen == 0) std::snprintf(val_buf, sizeof(val_buf), "< %s (FG Off) >", fg_mult_short(settings_.fg_multiplier));
+                    else std::snprintf(val_buf, sizeof(val_buf), "< %s >", fg_mult_label(settings_.fg_multiplier));
+                    break;
+                case kTab0FgQuality:
+                    if (settings_.frame_gen == 0) std::snprintf(val_buf, sizeof(val_buf), "< %s (FG Off) >", fg_quality_short(settings_.fg_quality));
+                    else std::snprintf(val_buf, sizeof(val_buf), "< %s >", fg_quality_label(settings_.fg_quality));
+                    break;
                 case kTab0FgDebug: std::snprintf(val_buf, sizeof(val_buf), "< %s >", fg_debug_label(settings_.fg_debug)); break;
                 case kTab0DisplayFps: std::snprintf(val_buf, sizeof(val_buf), "< %s >", framerate_label(settings_.framerate_mode)); break;
                 case kTab0ResetDefaults: std::snprintf(val_buf, sizeof(val_buf), "[Restore Defaults]"); break;
@@ -3176,7 +3280,19 @@ void SdlHost::render_overlay(int backend_kind) {
                 }
             }
             draw_text(m.row_x + 170.0f, y + text_off_y, val_buf,
-                selected ? 255 : 170, selected ? 235 : 210, selected ? 130 : 255, 255);
+                (menu_tab_ == 0 && settings_.frame_gen == 0 &&
+                 (i == kTab0FgBaseMode || i == kTab0FgMult || i == kTab0FgQuality))
+                    ? (selected ? 210 : 120)
+                    : (selected ? 255 : 170),
+                (menu_tab_ == 0 && settings_.frame_gen == 0 &&
+                 (i == kTab0FgBaseMode || i == kTab0FgMult || i == kTab0FgQuality))
+                    ? (selected ? 200 : 135)
+                    : (selected ? 235 : 210),
+                (menu_tab_ == 0 && settings_.frame_gen == 0 &&
+                 (i == kTab0FgBaseMode || i == kTab0FgMult || i == kTab0FgQuality))
+                    ? (selected ? 160 : 165)
+                    : (selected ? 130 : 255),
+                255);
         }
     } else if (menu_tab_ == 2) {
         // Tab 2: Custom Keyboard + Controller Mapping (scrollable 10 rows + Reset + Back)
@@ -3439,12 +3555,14 @@ void SdlHost::record_display_frame(bool submitted) {
         fps_submitted_ = 0u;
         fps_window_start_ = now;
         update_title();
-        if (log_display_) {
-            std::cout << "[sdl] fps=" << measured_fps_ << " lock_30hz=" << lock_30hz_
-                      << " frames=" << presented_frames_ << " displayed=" << display_frames
-                      << " submitted=" << submitted_frames << " seconds=" << elapsed_s
-                      << " backend=" << active_backend_ << " frame_gen=" << settings_.frame_gen << '\n';
-        }
+    if (log_display_) {
+        std::cout << "[sdl] fps=" << measured_fps_ << " lock_30hz=" << lock_30hz_
+                  << " frames=" << presented_frames_ << " displayed=" << display_frames
+                  << " submitted=" << submitted_frames << " seconds=" << elapsed_s
+                  << " backend=" << active_backend_ << " frame_gen=" << settings_.frame_gen
+                  << " fg_base=" << settings_.fg_base_mode << " fg_mult=" << settings_.fg_multiplier
+                  << " fg_qual=" << settings_.fg_quality << '\n';
+    }
     }
 }
 
@@ -3478,19 +3596,65 @@ void SdlHost::emit_display_frame(float interpolation, bool allow_vsync, bool sch
     }
 }
 
-std::optional<DisplaySchedule::Time> SdlHost::service_display_tick() {
+std::optional<DisplaySchedule::Time> SdlHost::service_display_tick(bool allow_synthetic) {
     if (!active() || !have_latched_scene_ || !use_display_schedule()) return std::nullopt;
+    const auto now = DisplaySchedule::Clock::now();
     const auto due = display_schedule_.next();
-    if (!due || *due > DisplaySchedule::Clock::now()) return due;
+    if (!due || *due > now) return due;
 
     pump_events();
     if (last_pad_.quit_requested || !use_display_schedule()) return std::nullopt;
-    const auto period = DisplaySchedule::Period{static_cast<std::int64_t>(1'000'000.0 / target_hz_)};
+    const auto base_period = (settings_.fg_base_mode == 1) ? DisplaySchedule::Period{33'333}
+                           : (settings_.fg_base_mode == 2 ? DisplaySchedule::Period{16'667}
+                                                          : display_schedule_.guest_period());
+    const double base_hz = 1'000'000.0 / std::max(1.0, static_cast<double>(base_period.count()));
+    const double eff_target_hz = (settings_.frame_gen > 0 && settings_.fg_multiplier > 0)
+        ? std::min(target_hz_, std::max(base_hz, base_hz * static_cast<double>(settings_.fg_multiplier + 1)))
+        : target_hz_;
+    const auto period = DisplaySchedule::Period{static_cast<std::int64_t>(1'000'000.0 / std::max(1.0, eff_target_hz))};
     if (const auto slot = display_schedule_.take_due(DisplaySchedule::Clock::now(), period)) {
+        float interp_t = display_schedule_.interpolation(*slot, period, base_period);
+        bool is_synthetic = (settings_.frame_gen > 0 && interp_t < 0.999f);
+        if (is_synthetic) {
+            const bool gpu_ready = (active_backend_ == 1) ? d3d11_gpu_.can_accept_synthetic_frame()
+                                 : (active_backend_ >= 2 ? sdl_gpu_.can_accept_synthetic_frame() : true);
+            if (!allow_synthetic || !gpu_ready) {
+                if (new_guest_frame_ready_) {
+                    // Never drop a freshly latched real guest frame just because interpolation was throttled.
+                    interp_t = 1.0f;
+                    is_synthetic = false;
+                } else {
+                    // Suppress synthetic FG ticks whenever guest CPU lags or GPU fences are still busy so gameplay never stalls.
+                    display_schedule_.backoff(DisplaySchedule::Clock::now(), period);
+                    return display_schedule_.next();
+                }
+            }
+        }
+        if (!is_synthetic) {
+            new_guest_frame_ready_ = false;
+        }
         // When targeting above the panel refresh rate (e.g. 120 Hz FG on a 60/90 Hz display),
         // avoid blocking VSync drops on D3D11 while keeping Vulkan MAILBOX tear-free.
-        const bool allow_vsync = settings_.vsync && (target_hz_ <= query_monitor_hz() + 1.0);
-        emit_display_frame(display_schedule_.interpolation_auto(*slot, period), allow_vsync, true);
+        const bool allow_vsync = settings_.vsync && (eff_target_hz <= query_monitor_hz() + 1.0);
+        if (active_backend_ != 0) {
+            const FrameTiming timing(TimingPhase::Render);
+            const auto emit_now = DisplaySchedule::Clock::now();
+            if (last_display_emit_ != DisplaySchedule::Time{}) {
+                const float dt_ms = std::chrono::duration<float, std::milli>(emit_now - last_display_emit_).count();
+                frame_ms_ring_[frame_ring_idx_] = std::clamp(dt_ms, 0.0f, 100.0f);
+                frame_fg_ring_[frame_ring_idx_] = is_synthetic;
+                frame_ring_idx_ = (frame_ring_idx_ + 1u) % frame_ms_ring_.size();
+                if (frame_ring_count_ < frame_ms_ring_.size()) ++frame_ring_count_;
+            }
+            last_display_emit_ = emit_now;
+            const bool presented = render_and_present_hw(interp_t, settings_.frame_gen, allow_vsync, true);
+            record_display_frame(presented);
+            if (!presented && is_synthetic) {
+                display_schedule_.backoff(DisplaySchedule::Clock::now(), period);
+            }
+        } else {
+            emit_display_frame(interp_t, allow_vsync, true);
+        }
     }
     return display_schedule_.next();
 }
@@ -3581,11 +3745,13 @@ void SdlHost::present_frame(const psprecomp::GuestMemory &memory, std::uint32_t 
         }
     }
     have_latched_scene_ = true;
+    new_guest_frame_ready_ = true;
     if (use_display_schedule()) {
         display_schedule_.latch(DisplaySchedule::Clock::now());
         (void)service_display_tick();
     } else {
         emit_display_frame(1.0f, false, false);
+        new_guest_frame_ready_ = false;
     }
 #endif
 }
@@ -3605,11 +3771,16 @@ void SdlHost::update_title() {
     } else {
         gfx_tag = settings_.texture_filter >= 2 ? "SW + FSR1" : "SW";
     }
-    const double guest_hz = 1'000'000.0 / std::max(1.0, static_cast<double>(display_schedule_.guest_period().count()));
-    const bool fg_active = use_display_schedule() && settings_.frame_gen > 0 && target_hz_ > guest_hz + 5.0;
+    const double detected_hz = 1'000'000.0 / std::max(1.0, static_cast<double>(display_schedule_.guest_period().count()));
+    const double base_hz = (settings_.fg_base_mode == 1) ? 30.0
+                         : (settings_.fg_base_mode == 2 ? 60.0 : detected_hz);
+    const double eff_target_hz = (settings_.frame_gen > 0 && settings_.fg_multiplier > 0)
+        ? std::min(target_hz_, std::max(base_hz, base_hz * static_cast<double>(settings_.fg_multiplier + 1)))
+        : target_hz_;
+    const bool fg_active = use_display_schedule() && settings_.frame_gen > 0 && eff_target_hz > base_hz + 5.0;
     char fps_tag[64];
     if (fg_active) {
-        std::snprintf(fps_tag, sizeof(fps_tag), "%.1f FPS FG (%.0fHz base)", measured_fps_, guest_hz);
+        std::snprintf(fps_tag, sizeof(fps_tag), "%.1f FPS FG (%.0f->%.0f)", measured_fps_, base_hz, eff_target_hz);
     } else {
         std::snprintf(fps_tag, sizeof(fps_tag), "%.1f FPS", measured_fps_);
     }

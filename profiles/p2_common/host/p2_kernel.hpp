@@ -199,7 +199,7 @@ public:
         }
     }
     [[nodiscard]] float speed_multiplier() const noexcept { return speed_multiplier_; }
-    using DisplayTickCallback = std::function<std::optional<std::chrono::steady_clock::time_point>()>;
+    using DisplayTickCallback = std::function<std::optional<std::chrono::steady_clock::time_point>(bool allow_synthetic)>;
     void set_display_tick_callback(DisplayTickCallback cb) {
         display_tick_cb_ = std::move(cb);
     }

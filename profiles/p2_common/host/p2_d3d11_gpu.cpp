@@ -517,6 +517,24 @@ struct D3D11GpuBackend::Impl {
     ID3D11ShaderResourceView *prev_scene_srv{};
     int prev_scene_w{};
     int prev_scene_h{};
+    ID3D11Texture2D *flow_proxy_curr_tex{};
+    ID3D11RenderTargetView *flow_proxy_curr_rtv{};
+    ID3D11ShaderResourceView *flow_proxy_curr_srv{};
+    ID3D11UnorderedAccessView *flow_proxy_curr_uav{};
+    int flow_proxy_curr_w{};
+    int flow_proxy_curr_h{};
+    ID3D11Texture2D *flow_proxy_prev_tex{};
+    ID3D11RenderTargetView *flow_proxy_prev_rtv{};
+    ID3D11ShaderResourceView *flow_proxy_prev_srv{};
+    ID3D11UnorderedAccessView *flow_proxy_prev_uav{};
+    int flow_proxy_prev_w{};
+    int flow_proxy_prev_h{};
+    int flow_proxy_qual{-1};
+    bool flow_proxy_prev_valid{false};
+    bool flow_proxy_curr_fresh{false};
+    ID3D11Query *frame_fences[2]{};
+    bool fence_pending[2]{false, false};
+    std::size_t fence_idx{0u};
     ID3D11Texture2D *flow_coarse_tex{};
     ID3D11RenderTargetView *flow_coarse_rtv{};
     ID3D11ShaderResourceView *flow_coarse_srv{};
@@ -1023,7 +1041,7 @@ bool D3D11GpuBackend::initialize(SDL_Window *window, const std::string &game_tit
     impl_->swapchain_flags = impl_->allow_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
 
     DXGI_SWAP_CHAIN_DESC scd{};
-    scd.BufferCount = 2;
+    scd.BufferCount = 3;
     scd.BufferDesc.Width = static_cast<UINT>(out_w_);
     scd.BufferDesc.Height = static_cast<UINT>(out_h_);
     scd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -1182,6 +1200,14 @@ bool D3D11GpuBackend::initialize(SDL_Window *window, const std::string &game_tit
     bdesc.ByteWidth = sizeof(FlowConstants);
     impl_->dev->CreateBuffer(&bdesc, nullptr, &impl_->flow_cb);
 
+    D3D11_QUERY_DESC qd{};
+    qd.Query = D3D11_QUERY_EVENT;
+    for (int qi = 0; qi < 2; ++qi) {
+        impl_->dev->CreateQuery(&qd, &impl_->frame_fences[qi]);
+        impl_->fence_pending[qi] = false;
+    }
+    impl_->fence_idx = 0u;
+
     const auto make_sampler = [this](D3D11_FILTER f, D3D11_TEXTURE_ADDRESS_MODE addr) {
         D3D11_SAMPLER_DESC sd{};
         sd.Filter = f;
@@ -1312,6 +1338,20 @@ void D3D11GpuBackend::shutdown() {
     safe_release(impl_->curr_mask_tex); impl_->curr_mask_tex = nullptr;
     safe_release(impl_->prev_scene_srv); impl_->prev_scene_srv = nullptr;
     safe_release(impl_->prev_scene_tex); impl_->prev_scene_tex = nullptr;
+    safe_release(impl_->flow_proxy_curr_uav); impl_->flow_proxy_curr_uav = nullptr;
+    safe_release(impl_->flow_proxy_curr_srv); impl_->flow_proxy_curr_srv = nullptr;
+    safe_release(impl_->flow_proxy_curr_rtv); impl_->flow_proxy_curr_rtv = nullptr;
+    safe_release(impl_->flow_proxy_curr_tex); impl_->flow_proxy_curr_tex = nullptr;
+    safe_release(impl_->flow_proxy_prev_uav); impl_->flow_proxy_prev_uav = nullptr;
+    safe_release(impl_->flow_proxy_prev_srv); impl_->flow_proxy_prev_srv = nullptr;
+    safe_release(impl_->flow_proxy_prev_rtv); impl_->flow_proxy_prev_rtv = nullptr;
+    safe_release(impl_->flow_proxy_prev_tex); impl_->flow_proxy_prev_tex = nullptr;
+    for (int qi = 0; qi < 2; ++qi) {
+        safe_release(impl_->frame_fences[qi]);
+        impl_->frame_fences[qi] = nullptr;
+        impl_->fence_pending[qi] = false;
+    }
+    impl_->fence_idx = 0u;
     safe_release(impl_->flow_coarse_uav); impl_->flow_coarse_uav = nullptr;
     safe_release(impl_->flow_coarse_srv); impl_->flow_coarse_srv = nullptr;
     safe_release(impl_->flow_coarse_rtv); impl_->flow_coarse_rtv = nullptr;
@@ -1342,6 +1382,13 @@ void D3D11GpuBackend::shutdown() {
     impl_->curr_mask_h = 0;
     impl_->prev_scene_w = 0;
     impl_->prev_scene_h = 0;
+    impl_->flow_proxy_curr_w = 0;
+    impl_->flow_proxy_curr_h = 0;
+    impl_->flow_proxy_prev_w = 0;
+    impl_->flow_proxy_prev_h = 0;
+    impl_->flow_proxy_qual = -1;
+    impl_->flow_proxy_prev_valid = false;
+    impl_->flow_proxy_curr_fresh = false;
     impl_->flow_coarse_w = 0;
     impl_->flow_coarse_h = 0;
     impl_->flow_raw_w = 0;
@@ -1413,8 +1460,15 @@ void D3D11GpuBackend::update_settings(const HwGpuSettings &settings) {
     const bool tex_dirty = (settings_.xbrz_scale != settings.xbrz_scale) ||
                            (settings_.hd_textures != settings.hd_textures) ||
                            (settings_.prompt_style != settings.prompt_style);
+    const bool fgq_dirty = (settings_.fg_quality != settings.fg_quality);
     settings_ = settings;
     settings_.internal_scale = std::clamp(settings_.internal_scale, 1, 6);
+    settings_.fg_quality = std::clamp(settings_.fg_quality, 0, 2);
+    if (fgq_dirty && impl_ != nullptr) {
+        impl_->flow_proxy_prev_valid = false;
+        impl_->flow_proxy_curr_fresh = false;
+        impl_->flow_dirty = true;
+    }
     tex_pack_.set_enabled(settings_.hd_textures);
     if (tex_dirty && impl_ != nullptr && impl_->dev != nullptr) {
         impl_->destroy_textures();
@@ -1769,6 +1823,21 @@ void D3D11GpuBackend::begin_display_frame(std::uint32_t fb_addr,
         (void)addr;
         rt.drawn_this_frame = false;
     }
+    // Rotate compact L2-resident optical flow proxy only when current proxy was generated last guest frame.
+    if (impl_->flow_proxy_curr_fresh &&
+        impl_->flow_proxy_curr_tex != nullptr && impl_->flow_proxy_prev_tex != nullptr &&
+        impl_->flow_proxy_curr_w > 0 && impl_->flow_proxy_curr_h > 0) {
+        std::swap(impl_->flow_proxy_curr_tex, impl_->flow_proxy_prev_tex);
+        std::swap(impl_->flow_proxy_curr_rtv, impl_->flow_proxy_prev_rtv);
+        std::swap(impl_->flow_proxy_curr_srv, impl_->flow_proxy_prev_srv);
+        std::swap(impl_->flow_proxy_curr_uav, impl_->flow_proxy_prev_uav);
+        std::swap(impl_->flow_proxy_curr_w, impl_->flow_proxy_prev_w);
+        std::swap(impl_->flow_proxy_curr_h, impl_->flow_proxy_prev_h);
+        impl_->flow_proxy_prev_valid = true;
+    } else {
+        impl_->flow_proxy_prev_valid = false;
+    }
+    impl_->flow_proxy_curr_fresh = false;
     impl_->flow_dirty = true;
 #endif
 }
@@ -1832,6 +1901,10 @@ void D3D11GpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
     const int src_h = std::max(1, impl_->active_scene_h);
     const int dst_iw = std::clamp(static_cast<int>(std::lround(dst_w)), 1, 8192);
     const int dst_ih = std::clamp(static_cast<int>(std::lround(dst_h)), 1, 8192);
+    const bool is_cropped = (u0 > 0.001f || v0 > 0.001f || u1 < 0.999f || v1 < 0.999f);
+    const bool down_first = (settings_.texture_filter >= 2) && !is_cropped && (dst_iw < src_w || dst_ih < src_h);
+    const int work_w = down_first ? dst_iw : src_w;
+    const int work_h = down_first ? dst_ih : src_h;
     const float x0 = (dst_x / static_cast<float>(out_w_)) * 2.0f - 1.0f;
     const float x1 = ((dst_x + dst_w) / static_cast<float>(out_w_)) * 2.0f - 1.0f;
     const float y0 = 1.0f - (dst_y / static_cast<float>(out_h_)) * 2.0f;
@@ -1844,15 +1917,18 @@ void D3D11GpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
     const bool is_interp = effective_t < 0.999f || settings_.fg_debug != 0;
     const bool need_fg_pass = is_interp &&
                               impl_->ensure_post_target(impl_->fg_tex, impl_->fg_rtv, impl_->fg_srv,
-                                  impl_->fg_w, impl_->fg_h, src_w, src_h);
+                                  impl_->fg_w, impl_->fg_h, work_w, work_h);
     const int active_aa = (settings_.shader_preset == 1 && settings_.aa_mode == 0) ? 1 : settings_.aa_mode;
     const bool need_aa_pass = (active_aa > 0) &&
                               impl_->ensure_post_target(impl_->aa_tex, impl_->aa_rtv, impl_->aa_srv,
-                                  impl_->aa_w, impl_->aa_h, src_w, src_h);
+                                  impl_->aa_w, impl_->aa_h, work_w, work_h);
     const bool need_aa2_pass = need_aa_pass && (active_aa == 7) &&
                                impl_->ensure_post_target(impl_->aa2_tex, impl_->aa2_rtv, impl_->aa2_srv,
-                                   impl_->aa2_w, impl_->aa2_h, src_w, src_h);
-    const bool need_upscale_pass = (settings_.texture_filter >= 2) &&
+                                   impl_->aa2_w, impl_->aa2_h, work_w, work_h);
+    const bool need_down_pre = down_first && !need_fg_pass &&
+                               impl_->ensure_post_target(impl_->upscale_tex, impl_->upscale_rtv, impl_->upscale_srv,
+                                   impl_->upscale_w, impl_->upscale_h, work_w, work_h);
+    const bool need_upscale_pass = !down_first && (settings_.texture_filter >= 2) &&
                                    (dst_iw != src_w || dst_ih != src_h) &&
                                    impl_->ensure_post_target(impl_->upscale_tex, impl_->upscale_rtv, impl_->upscale_srv,
                                        impl_->upscale_w, impl_->upscale_h, dst_iw, dst_ih);
@@ -1910,13 +1986,14 @@ void D3D11GpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
     int stage_h = src_h;
     const float max_mv_uv = 0.08f;
     const float aa_active_f = (active_aa > 0) ? 1.0f : 0.0f;
-    const float internal_scale_f = static_cast<float>(settings_.internal_scale);
+    const float work_scale_f = std::max(1.0f, static_cast<float>(work_w) / 480.0f);
+    const float fg_qual_f = static_cast<float>(std::clamp(settings_.fg_quality, 0, 2));
     const float rcas_override_f = (settings_.rcas_sharpness >= 0) ? (static_cast<float>(settings_.rcas_sharpness) / 100.0f) : -1.0f;
     const float aa_strength_f = std::clamp(static_cast<float>(settings_.aa_strength) / 100.0f, 0.5f, 1.5f);
     const float ui_protect_f = settings_.ui_mask_protect ? 1.0f : 0.0f;
     const float fg_debug_f = static_cast<float>(std::clamp(settings_.fg_debug, 0, 2));
     const auto fill_extra = [&](PostConstants &c) {
-        c.aa_info[0] = internal_scale_f;
+        c.aa_info[0] = work_scale_f;
         c.aa_info[1] = aa_active_f;
         c.aa_info[2] = max_mv_uv;
         c.extra_info[0] = rcas_override_f;
@@ -1925,23 +2002,36 @@ void D3D11GpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         c.extra_info[3] = fg_debug_f;
     };
 
+    const PostVertex full_quad[6] = {
+        {-1.0f, 1.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f, 0.0f}, {-1.0f, -1.0f, 0.0f, 1.0f},
+        { 1.0f, 1.0f, 1.0f, 0.0f}, {1.0f, -1.0f, 1.0f, 1.0f}, {-1.0f, -1.0f, 0.0f, 1.0f},
+    };
+
     if (need_fg_pass) {
-        const PostVertex full_quad[6] = {
-            {-1.0f, 1.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f, 0.0f}, {-1.0f, -1.0f, 0.0f, 1.0f},
-            { 1.0f, 1.0f, 1.0f, 0.0f}, {1.0f, -1.0f, 1.0f, 1.0f}, {-1.0f, -1.0f, 0.0f, 1.0f},
-        };
         ID3D11ShaderResourceView *flow_for_fg = stage_srv;
         int effective_fg_mode = frame_gen_mode;
         if ((frame_gen_mode == 1 || settings_.fg_debug == 1) && impl_->have_prev_scene) {
+            const int qual = std::clamp(settings_.fg_quality, 0, 2);
+            const int proxy_div = (qual == 0) ? 8 : 4;
+            const int proxy_w = std::max(120, src_w / proxy_div);
+            const int proxy_h = std::max(68, src_h / proxy_div);
             const int coarse_w = std::max(30, src_w / 16);
             const int coarse_h = std::max(17, src_h / 16);
             const int fine_w = std::max(60, src_w / 8);
             const int fine_h = std::max(34, src_h / 8);
-            const bool flow_resized = (impl_->flow_coarse_w != coarse_w || impl_->flow_coarse_h != coarse_h ||
+            const bool proxy_resized = (impl_->flow_proxy_curr_w != proxy_w || impl_->flow_proxy_curr_h != proxy_h ||
+                                        impl_->flow_proxy_prev_w != proxy_w || impl_->flow_proxy_prev_h != proxy_h ||
+                                        impl_->flow_proxy_qual != qual);
+            const bool flow_resized = proxy_resized ||
+                                      (impl_->flow_coarse_w != coarse_w || impl_->flow_coarse_h != coarse_h ||
                                        impl_->flow_raw_w != fine_w || impl_->flow_raw_h != fine_h ||
                                        impl_->flow_w != fine_w || impl_->flow_h != fine_h);
             const bool use_cs = (impl_->flow_cs != nullptr && impl_->flow_cb != nullptr);
             const bool flow_ok =
+                (!use_cs || (impl_->ensure_post_target(impl_->flow_proxy_curr_tex, impl_->flow_proxy_curr_rtv, impl_->flow_proxy_curr_srv,
+                                 impl_->flow_proxy_curr_w, impl_->flow_proxy_curr_h, proxy_w, proxy_h, &impl_->flow_proxy_curr_uav) &&
+                             impl_->ensure_post_target(impl_->flow_proxy_prev_tex, impl_->flow_proxy_prev_rtv, impl_->flow_proxy_prev_srv,
+                                 impl_->flow_proxy_prev_w, impl_->flow_proxy_prev_h, proxy_w, proxy_h, &impl_->flow_proxy_prev_uav))) &&
                 impl_->ensure_post_target(impl_->flow_coarse_tex, impl_->flow_coarse_rtv, impl_->flow_coarse_srv,
                     impl_->flow_coarse_w, impl_->flow_coarse_h, coarse_w, coarse_h,
                     use_cs ? &impl_->flow_coarse_uav : nullptr) &&
@@ -1951,33 +2041,40 @@ void D3D11GpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
                 impl_->ensure_post_target(impl_->flow_tex, impl_->flow_rtv, impl_->flow_srv,
                     impl_->flow_w, impl_->flow_h, fine_w, fine_h,
                     use_cs ? &impl_->flow_uav : nullptr);
+            if (proxy_resized) {
+                impl_->flow_proxy_prev_valid = false;
+                impl_->flow_proxy_curr_fresh = false;
+                impl_->flow_proxy_qual = qual;
+            }
             if (flow_ok) {
                 if (impl_->flow_dirty || flow_resized) {
                     if (use_cs) {
                         ID3D11RenderTargetView *null_rtvs[2] = {nullptr, nullptr};
                         impl_->ctx->OMSetRenderTargets(2, null_rtvs, nullptr);
                         ID3D11ShaderResourceView *mask_srv = impl_->active_mask_srv != nullptr ? impl_->active_mask_srv : impl_->zero_mask_srv;
-                        const auto dispatch_flow = [&](ID3D11UnorderedAccessView *uav, int ow, int oh, int mode,
+                        const auto dispatch_flow = [&](ID3D11UnorderedAccessView *uav, int ow, int oh, int sw, int sh, int mode,
+                                                       ID3D11ShaderResourceView *c_srv, ID3D11ShaderResourceView *p_srv,
                                                        ID3D11ShaderResourceView *aux_srv) {
                             FlowConstants fc{};
-                            fc.src_info[0] = 1.0f / static_cast<float>(src_w);
-                            fc.src_info[1] = 1.0f / static_cast<float>(src_h);
-                            fc.src_info[2] = static_cast<float>(src_w);
-                            fc.src_info[3] = static_cast<float>(src_h);
+                            fc.src_info[0] = 1.0f / static_cast<float>(sw);
+                            fc.src_info[1] = 1.0f / static_cast<float>(sh);
+                            fc.src_info[2] = static_cast<float>(sw);
+                            fc.src_info[3] = static_cast<float>(sh);
                             fc.out_info[0] = static_cast<float>(ow);
                             fc.out_info[1] = static_cast<float>(oh);
                             fc.out_info[2] = static_cast<float>(mode);
                             fc.out_info[3] = max_mv_uv;
                             fc.extra_info[0] = ui_protect_f;
+                            fc.extra_info[1] = fg_qual_f;
                             D3D11_MAPPED_SUBRESOURCE mapped{};
                             if (SUCCEEDED(impl_->ctx->Map(impl_->flow_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
                                 std::memcpy(mapped.pData, &fc, sizeof(fc));
                                 impl_->ctx->Unmap(impl_->flow_cb, 0);
                             }
                             ID3D11ShaderResourceView *cs_srvs[4] = {
-                                stage_srv,
-                                impl_->prev_scene_srv,
-                                aux_srv != nullptr ? aux_srv : impl_->prev_scene_srv,
+                                c_srv,
+                                p_srv,
+                                aux_srv != nullptr ? aux_srv : p_srv,
                                 mask_srv,
                             };
                             ID3D11SamplerState *cs_samps[4] = {
@@ -1998,9 +2095,20 @@ void D3D11GpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
                             impl_->ctx->CSSetShaderResources(0, 4, null_srvs);
                             impl_->ctx->CSSetShader(nullptr, nullptr, 0);
                         };
-                        dispatch_flow(impl_->flow_coarse_uav, coarse_w, coarse_h, 0, impl_->prev_scene_srv);
-                        dispatch_flow(impl_->flow_raw_uav, fine_w, fine_h, 1, impl_->flow_coarse_srv);
-                        dispatch_flow(impl_->flow_uav, fine_w, fine_h, 2, impl_->flow_raw_srv);
+                        if (!impl_->flow_proxy_prev_valid) {
+                            dispatch_flow(impl_->flow_proxy_prev_uav, proxy_w, proxy_h, src_w, src_h, 3,
+                                impl_->prev_scene_srv, impl_->prev_scene_srv, impl_->prev_scene_srv);
+                            impl_->flow_proxy_prev_valid = true;
+                        }
+                        dispatch_flow(impl_->flow_proxy_curr_uav, proxy_w, proxy_h, src_w, src_h, 3,
+                            stage_srv, stage_srv, impl_->prev_scene_srv);
+                        impl_->flow_proxy_curr_fresh = true;
+                        dispatch_flow(impl_->flow_coarse_uav, coarse_w, coarse_h, proxy_w, proxy_h, 0,
+                            impl_->flow_proxy_curr_srv, impl_->flow_proxy_prev_srv, impl_->flow_proxy_prev_srv);
+                        dispatch_flow(impl_->flow_raw_uav, fine_w, fine_h, proxy_w, proxy_h, 1,
+                            impl_->flow_proxy_curr_srv, impl_->flow_proxy_prev_srv, impl_->flow_coarse_srv);
+                        dispatch_flow(impl_->flow_uav, fine_w, fine_h, proxy_w, proxy_h, 2,
+                            impl_->flow_proxy_curr_srv, impl_->flow_proxy_prev_srv, impl_->flow_raw_srv);
                     } else {
                         PostConstants fc{};
                         fc.src_info[0] = 1.0f / static_cast<float>(src_w);
@@ -2042,8 +2150,8 @@ void D3D11GpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         pc.src_info[1] = 1.0f / static_cast<float>(src_h);
         pc.src_info[2] = static_cast<float>(src_w);
         pc.src_info[3] = static_cast<float>(src_h);
-        pc.out_info[0] = static_cast<float>(src_w);
-        pc.out_info[1] = static_cast<float>(src_h);
+        pc.out_info[0] = static_cast<float>(work_w);
+        pc.out_info[1] = static_cast<float>(work_h);
         pc.out_info[2] = static_cast<float>(settings_.shader_preset);
         pc.out_info[3] = effective_t;
         pc.fsr_info[0] = static_cast<float>(settings_.texture_filter);
@@ -2051,23 +2159,42 @@ void D3D11GpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         pc.fsr_info[2] = 3.0f;
         pc.fsr_info[3] = sharp;
         fill_extra(pc);
-        draw_post_pass(impl_->fg_rtv, src_w, src_h, full_quad, stage_srv,
-            impl_->prev_scene_srv, flow_for_fg, impl_->samp_linear_clamp, pc);
+        draw_post_pass(impl_->fg_rtv, work_w, work_h, full_quad, stage_srv,
+            impl_->prev_scene_srv != nullptr ? impl_->prev_scene_srv : stage_srv,
+            flow_for_fg, impl_->samp_linear_clamp, pc);
         stage_srv = impl_->fg_srv;
+        stage_w = work_w;
+        stage_h = work_h;
+    } else if (need_down_pre) {
+        PostConstants pc{};
+        pc.src_info[0] = 1.0f / static_cast<float>(stage_w);
+        pc.src_info[1] = 1.0f / static_cast<float>(stage_h);
+        pc.src_info[2] = static_cast<float>(stage_w);
+        pc.src_info[3] = static_cast<float>(stage_h);
+        pc.out_info[0] = static_cast<float>(work_w);
+        pc.out_info[1] = static_cast<float>(work_h);
+        pc.out_info[2] = static_cast<float>(settings_.shader_preset);
+        pc.out_info[3] = 1.0f;
+        pc.fsr_info[0] = static_cast<float>(settings_.texture_filter);
+        pc.fsr_info[1] = 0.0f;
+        pc.fsr_info[2] = 1.0f;
+        pc.fsr_info[3] = sharp;
+        fill_extra(pc);
+        draw_post_pass(impl_->upscale_rtv, work_w, work_h, full_quad, stage_srv,
+            stage_srv, nullptr, impl_->samp_linear_clamp, pc);
+        stage_srv = impl_->upscale_srv;
+        stage_w = work_w;
+        stage_h = work_h;
     }
 
     if (need_aa_pass) {
-        const PostVertex full_quad[6] = {
-            {-1.0f, 1.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f, 0.0f}, {-1.0f, -1.0f, 0.0f, 1.0f},
-            { 1.0f, 1.0f, 1.0f, 0.0f}, {1.0f, -1.0f, 1.0f, 1.0f}, {-1.0f, -1.0f, 0.0f, 1.0f},
-        };
         PostConstants pc{};
-        pc.src_info[0] = 1.0f / static_cast<float>(src_w);
-        pc.src_info[1] = 1.0f / static_cast<float>(src_h);
-        pc.src_info[2] = static_cast<float>(src_w);
-        pc.src_info[3] = static_cast<float>(src_h);
-        pc.out_info[0] = static_cast<float>(src_w);
-        pc.out_info[1] = static_cast<float>(src_h);
+        pc.src_info[0] = 1.0f / static_cast<float>(stage_w);
+        pc.src_info[1] = 1.0f / static_cast<float>(stage_h);
+        pc.src_info[2] = static_cast<float>(stage_w);
+        pc.src_info[3] = static_cast<float>(stage_h);
+        pc.out_info[0] = static_cast<float>(stage_w);
+        pc.out_info[1] = static_cast<float>(stage_h);
         pc.out_info[2] = static_cast<float>(settings_.shader_preset);
         pc.out_info[3] = 1.0f;
         pc.fsr_info[0] = static_cast<float>(settings_.texture_filter);
@@ -2075,12 +2202,12 @@ void D3D11GpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         pc.fsr_info[2] = 0.0f;
         pc.fsr_info[3] = sharp;
         fill_extra(pc);
-        draw_post_pass(impl_->aa_rtv, src_w, src_h, full_quad, stage_srv,
+        draw_post_pass(impl_->aa_rtv, stage_w, stage_h, full_quad, stage_srv,
             stage_srv, nullptr, impl_->samp_linear_clamp, pc);
         stage_srv = impl_->aa_srv;
         if (need_aa2_pass) {
             pc.fsr_info[2] = 7.0f;
-            draw_post_pass(impl_->aa2_rtv, src_w, src_h, full_quad, stage_srv,
+            draw_post_pass(impl_->aa2_rtv, stage_w, stage_h, full_quad, stage_srv,
                 stage_srv, nullptr, impl_->samp_linear_clamp, pc);
             stage_srv = impl_->aa2_srv;
         }
@@ -2241,6 +2368,20 @@ void D3D11GpuBackend::flush_overlay() {
 #endif
 }
 
+bool D3D11GpuBackend::can_accept_synthetic_frame() const noexcept {
+#if defined(_WIN32)
+    if (!active()) return false;
+    if (!impl_->fence_pending[impl_->fence_idx] || impl_->frame_fences[impl_->fence_idx] == nullptr) return true;
+    const HRESULT qhr = impl_->ctx->GetData(impl_->frame_fences[impl_->fence_idx], nullptr, 0,
+        D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    if (qhr == S_FALSE) return false;
+    impl_->fence_pending[impl_->fence_idx] = false;
+    return true;
+#else
+    return false;
+#endif
+}
+
 bool D3D11GpuBackend::present(bool allow_vsync, bool nonblocking) {
 #if defined(_WIN32)
     if (!active()) return false;
@@ -2251,7 +2392,16 @@ bool D3D11GpuBackend::present(bool allow_vsync, bool nonblocking) {
         impl_->swapchain->GetFullscreenState(&is_fs, nullptr);
         if (!is_fs) flags |= DXGI_PRESENT_ALLOW_TEARING;
     }
-    return impl_->swapchain->Present(sync_interval, flags) == S_OK;
+    // Issue the event query BEFORE Present() so Present() flushes it into the GPU queue without an extra Flush().
+    if (impl_->frame_fences[impl_->fence_idx] != nullptr) {
+        impl_->ctx->End(impl_->frame_fences[impl_->fence_idx]);
+    }
+    const HRESULT hr = impl_->swapchain->Present(sync_interval, flags);
+    if (hr == S_OK && impl_->frame_fences[impl_->fence_idx] != nullptr) {
+        impl_->fence_pending[impl_->fence_idx] = true;
+        impl_->fence_idx = (impl_->fence_idx + 1u) % 2u;
+    }
+    return hr == S_OK;
 #else
     (void)allow_vsync; (void)nonblocking;
     return false;

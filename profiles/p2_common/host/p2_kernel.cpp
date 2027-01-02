@@ -558,7 +558,7 @@ bool Kernel::pace_to_real_time() {
         const Clock::time_point wake = now + std::chrono::microseconds(std::min(ahead_us, kMaxSleepUs));
         for (;;) {
             std::optional<Clock::time_point> disp_next;
-            if (display_tick_cb_) disp_next = display_tick_cb_();
+            if (display_tick_cb_) disp_next = display_tick_cb_(true);
             const auto cur_after = Clock::now();
             if (cur_after >= wake) break;
             const Clock::time_point target = (disp_next && *disp_next < wake) ? *disp_next : wake;
@@ -576,7 +576,8 @@ bool Kernel::pace_to_real_time() {
             }
         }
     } else {
-        if (display_tick_cb_) (void)display_tick_cb_();
+        // When emulation is behind real time, suppress synthetic FG ticks so the guest CPU never stalls.
+        if (display_tick_cb_) (void)display_tick_cb_(ahead_us >= -2000);
         if (ahead_us < -kMaxLagUs) {
             pacing_real_base_ = now;
             pacing_virtual_base_ = now_us_;

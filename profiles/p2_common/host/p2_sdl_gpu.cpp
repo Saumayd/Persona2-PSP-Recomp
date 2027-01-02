@@ -275,6 +275,8 @@ struct SdlGpuBackend::Impl {
     SDL_GPUTexture *edram_tex{};
     SDL_GPUTexture *prev_scene_tex{};
     SDL_GPUTexture *active_mask_tex{};
+    SDL_GPUTexture *flow_proxy_curr_tex{};
+    SDL_GPUTexture *flow_proxy_prev_tex{};
     SDL_GPUTexture *flow_coarse_tex{};
     SDL_GPUTexture *flow_raw_tex{};
     SDL_GPUTexture *flow_tex{};
@@ -285,6 +287,15 @@ struct SdlGpuBackend::Impl {
     SDL_GPUTexture *present_offscreen{};
     int prev_scene_w{};
     int prev_scene_h{};
+    int flow_proxy_w{};
+    int flow_proxy_h{};
+    int flow_proxy_prev_w{};
+    int flow_proxy_prev_h{};
+    int flow_proxy_qual{-1};
+    bool flow_proxy_prev_valid{false};
+    bool flow_proxy_curr_fresh{false};
+    SDL_GPUFence *frame_fences[2]{};
+    std::size_t fence_idx{0u};
     int flow_coarse_w{};
     int flow_coarse_h{};
     int flow_raw_w{};
@@ -1096,6 +1107,12 @@ void SdlGpuBackend::shutdown() {
     if (impl_->font_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->font_tex); impl_->font_tex = nullptr; }
     if (impl_->edram_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->edram_tex); impl_->edram_tex = nullptr; }
     if (impl_->prev_scene_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->prev_scene_tex); impl_->prev_scene_tex = nullptr; }
+    if (impl_->flow_proxy_curr_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->flow_proxy_curr_tex); impl_->flow_proxy_curr_tex = nullptr; }
+    if (impl_->flow_proxy_prev_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->flow_proxy_prev_tex); impl_->flow_proxy_prev_tex = nullptr; }
+    for (SDL_GPUFence *&fn : impl_->frame_fences) {
+        if (fn != nullptr) { SDL_ReleaseGPUFence(impl_->dev, fn); fn = nullptr; }
+    }
+    impl_->fence_idx = 0u;
     if (impl_->flow_coarse_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->flow_coarse_tex); impl_->flow_coarse_tex = nullptr; }
     if (impl_->flow_raw_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->flow_raw_tex); impl_->flow_raw_tex = nullptr; }
     if (impl_->flow_tex != nullptr) { SDL_ReleaseGPUTexture(impl_->dev, impl_->flow_tex); impl_->flow_tex = nullptr; }
@@ -1123,6 +1140,13 @@ void SdlGpuBackend::shutdown() {
     impl_->active_scene_h = static_cast<int>(kNativeH);
     impl_->prev_scene_w = 0;
     impl_->prev_scene_h = 0;
+    impl_->flow_proxy_w = 0;
+    impl_->flow_proxy_h = 0;
+    impl_->flow_proxy_prev_w = 0;
+    impl_->flow_proxy_prev_h = 0;
+    impl_->flow_proxy_qual = -1;
+    impl_->flow_proxy_prev_valid = false;
+    impl_->flow_proxy_curr_fresh = false;
     impl_->flow_coarse_w = 0;
     impl_->flow_coarse_h = 0;
     impl_->flow_raw_w = 0;
@@ -1160,8 +1184,15 @@ void SdlGpuBackend::update_settings(const HwGpuSettings &settings) {
                            (settings_.hd_textures != settings.hd_textures) ||
                            (settings_.prompt_style != settings.prompt_style);
     const bool vsync_dirty = (settings_.vsync != settings.vsync);
+    const bool fgq_dirty = (settings_.fg_quality != settings.fg_quality);
     settings_ = settings;
     settings_.internal_scale = std::clamp(settings_.internal_scale, 1, 6);
+    settings_.fg_quality = std::clamp(settings_.fg_quality, 0, 2);
+    if (fgq_dirty && impl_ != nullptr) {
+        impl_->flow_proxy_prev_valid = false;
+        impl_->flow_proxy_curr_fresh = false;
+        impl_->flow_dirty = true;
+    }
     tex_pack_.set_enabled(settings_.hd_textures);
     if (active()) {
         if (tex_dirty) {
@@ -1485,6 +1516,18 @@ void SdlGpuBackend::begin_display_frame(std::uint32_t fb_addr,
         (void)addr;
         rt.drawn_this_frame = false;
     }
+    // Rotate compact L2-resident optical flow proxy only when current proxy was generated last guest frame.
+    if (impl_->flow_proxy_curr_fresh &&
+        impl_->flow_proxy_curr_tex != nullptr && impl_->flow_proxy_prev_tex != nullptr &&
+        impl_->flow_proxy_w > 0 && impl_->flow_proxy_h > 0) {
+        std::swap(impl_->flow_proxy_curr_tex, impl_->flow_proxy_prev_tex);
+        std::swap(impl_->flow_proxy_w, impl_->flow_proxy_prev_w);
+        std::swap(impl_->flow_proxy_h, impl_->flow_proxy_prev_h);
+        impl_->flow_proxy_prev_valid = true;
+    } else {
+        impl_->flow_proxy_prev_valid = false;
+    }
+    impl_->flow_proxy_curr_fresh = false;
     impl_->flow_dirty = true;
 #endif
 }
@@ -1553,20 +1596,26 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
     const int src_h = std::max(1, impl_->active_scene_h);
     const int dst_iw = std::clamp(static_cast<int>(std::lround(dst_w)), 1, 8192);
     const int dst_ih = std::clamp(static_cast<int>(std::lround(dst_h)), 1, 8192);
+    const bool is_cropped = (u0 > 0.001f || v0 > 0.001f || u1 < 0.999f || v1 < 0.999f);
+    const bool down_first = (settings_.texture_filter >= 2) && !is_cropped && (dst_iw < src_w || dst_ih < src_h);
+    const int work_w = down_first ? dst_iw : src_w;
+    const int work_h = down_first ? dst_ih : src_h;
     const float sharp = (settings_.texture_filter == 3) ? 0.85f : (settings_.texture_filter == 4 ? 0.60f : 0.45f);
     const float effective_t = (frame_gen_mode != 0 && impl_->have_prev_scene && impl_->prev_scene_w == src_w &&
                                impl_->prev_scene_h == src_h)
         ? std::clamp(interp_t, 0.0f, 1.0f) : 1.0f;
     const bool is_interp = effective_t < 0.999f || settings_.fg_debug != 0;
     const bool need_fg_pass = (impl_->active_scene_tex != nullptr) && is_interp &&
-                              impl_->ensure_post_tex(impl_->fg_tex, impl_->fg_w, impl_->fg_h, src_w, src_h);
+                              impl_->ensure_post_tex(impl_->fg_tex, impl_->fg_w, impl_->fg_h, work_w, work_h);
     const int active_aa = (settings_.shader_preset == 1 && settings_.aa_mode == 0) ? 1 : settings_.aa_mode;
     const bool need_aa_pass = (impl_->active_scene_tex != nullptr) &&
                               (active_aa > 0) &&
-                              impl_->ensure_post_tex(impl_->aa_tex, impl_->aa_w, impl_->aa_h, src_w, src_h);
+                              impl_->ensure_post_tex(impl_->aa_tex, impl_->aa_w, impl_->aa_h, work_w, work_h);
     const bool need_aa2_pass = need_aa_pass && (active_aa == 7) &&
-                               impl_->ensure_post_tex(impl_->aa2_tex, impl_->aa2_w, impl_->aa2_h, src_w, src_h);
-    const bool need_upscale_pass = (impl_->active_scene_tex != nullptr) &&
+                               impl_->ensure_post_tex(impl_->aa2_tex, impl_->aa2_w, impl_->aa2_h, work_w, work_h);
+    const bool need_down_pre = down_first && !need_fg_pass &&
+                               impl_->ensure_post_tex(impl_->upscale_tex, impl_->upscale_w, impl_->upscale_h, work_w, work_h);
+    const bool need_upscale_pass = !down_first && (impl_->active_scene_tex != nullptr) &&
                                    (settings_.texture_filter >= 2) &&
                                    (dst_iw != src_w || dst_ih != src_h) &&
                                    impl_->ensure_post_tex(impl_->upscale_tex, impl_->upscale_w, impl_->upscale_h, dst_iw, dst_ih);
@@ -1655,8 +1704,10 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
     const float aa_strength_f = std::clamp(static_cast<float>(settings_.aa_strength) / 100.0f, 0.5f, 1.5f);
     const float ui_protect_f = settings_.ui_mask_protect ? 1.0f : 0.0f;
     const float fg_debug_f = static_cast<float>(std::clamp(settings_.fg_debug, 0, 2));
+    const float work_scale_f = std::max(1.0f, static_cast<float>(work_w) / 480.0f);
+    const float fg_qual_f = static_cast<float>(std::clamp(settings_.fg_quality, 0, 2));
     const auto fill_extra = [&](SdlPostConstants &c) {
-        c.aa_info[0] = internal_scale_f;
+        c.aa_info[0] = work_scale_f;
         c.aa_info[1] = aa_active_f;
         c.aa_info[2] = max_mv_uv;
         c.extra_info[0] = rcas_override_f;
@@ -1669,22 +1720,38 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         SDL_GPUTexture *flow_for_fg = impl_->active_scene_tex;
         int effective_fg_mode = frame_gen_mode;
         if ((frame_gen_mode == 1 || settings_.fg_debug == 1) && impl_->have_prev_scene) {
+            const int qual = std::clamp(settings_.fg_quality, 0, 2);
+            const int proxy_div = (qual == 0) ? 8 : 4;
+            const int proxy_w = std::max(120, src_w / proxy_div);
+            const int proxy_h = std::max(68, src_h / proxy_div);
             const int coarse_w = std::max(30, src_w / 16);
             const int coarse_h = std::max(17, src_h / 16);
             const int fine_w = std::max(60, src_w / 8);
             const int fine_h = std::max(34, src_h / 8);
-            const bool flow_resized = (impl_->flow_coarse_w != coarse_w || impl_->flow_coarse_h != coarse_h ||
+            const bool proxy_resized = (impl_->flow_proxy_w != proxy_w || impl_->flow_proxy_h != proxy_h ||
+                                        impl_->flow_proxy_prev_w != proxy_w || impl_->flow_proxy_prev_h != proxy_h ||
+                                        impl_->flow_proxy_qual != qual);
+            const bool flow_resized = proxy_resized ||
+                                      (impl_->flow_coarse_w != coarse_w || impl_->flow_coarse_h != coarse_h ||
                                        impl_->flow_raw_w != fine_w || impl_->flow_raw_h != fine_h ||
                                        impl_->flow_w != fine_w || impl_->flow_h != fine_h);
             const bool use_cs = (impl_->flow_cs != nullptr);
             const bool flow_ok =
+                (!use_cs || (impl_->ensure_post_tex(impl_->flow_proxy_curr_tex, impl_->flow_proxy_w, impl_->flow_proxy_h, proxy_w, proxy_h, true) &&
+                             impl_->ensure_post_tex(impl_->flow_proxy_prev_tex, impl_->flow_proxy_prev_w, impl_->flow_proxy_prev_h, proxy_w, proxy_h, true))) &&
                 impl_->ensure_post_tex(impl_->flow_coarse_tex, impl_->flow_coarse_w, impl_->flow_coarse_h, coarse_w, coarse_h, use_cs) &&
                 impl_->ensure_post_tex(impl_->flow_raw_tex, impl_->flow_raw_w, impl_->flow_raw_h, fine_w, fine_h, use_cs) &&
                 impl_->ensure_post_tex(impl_->flow_tex, impl_->flow_w, impl_->flow_h, fine_w, fine_h, use_cs);
+            if (proxy_resized) {
+                impl_->flow_proxy_prev_valid = false;
+                impl_->flow_proxy_curr_fresh = false;
+                impl_->flow_proxy_qual = qual;
+            }
             if (flow_ok) {
                 if (impl_->flow_dirty || flow_resized) {
                     if (use_cs) {
-                        const auto dispatch_flow = [&](SDL_GPUTexture *out_t, int ow, int oh, int mode, SDL_GPUTexture *aux_t) {
+                        const auto dispatch_flow = [&](SDL_GPUTexture *out_t, int ow, int oh, int sw, int sh, int mode,
+                                                       SDL_GPUTexture *c_t, SDL_GPUTexture *p_t, SDL_GPUTexture *aux_t) {
                             SDL_GPUStorageTextureReadWriteBinding rw{};
                             rw.texture = out_t;
                             rw.cycle = true;
@@ -1692,29 +1759,41 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
                             if (cp == nullptr) return;
                             SDL_BindGPUComputePipeline(cp, impl_->flow_cs);
                             SDL_GPUTextureSamplerBinding sbs[4] = {
-                                {stage_tex, impl_->samp_linear_clamp},
-                                {impl_->prev_scene_tex, impl_->samp_linear_clamp},
+                                {c_t, impl_->samp_linear_clamp},
+                                {p_t, impl_->samp_linear_clamp},
                                 {aux_t, impl_->samp_linear_clamp},
                                 {mask_tex, impl_->samp_nearest_clamp},
                             };
                             SDL_BindGPUComputeSamplers(cp, 0u, sbs, 4u);
                             SdlFlowConstants fc{};
-                            fc.src_info[0] = 1.0f / static_cast<float>(src_w);
-                            fc.src_info[1] = 1.0f / static_cast<float>(src_h);
-                            fc.src_info[2] = static_cast<float>(src_w);
-                            fc.src_info[3] = static_cast<float>(src_h);
+                            fc.src_info[0] = 1.0f / static_cast<float>(sw);
+                            fc.src_info[1] = 1.0f / static_cast<float>(sh);
+                            fc.src_info[2] = static_cast<float>(sw);
+                            fc.src_info[3] = static_cast<float>(sh);
                             fc.out_info[0] = static_cast<float>(ow);
                             fc.out_info[1] = static_cast<float>(oh);
                             fc.out_info[2] = static_cast<float>(mode);
                             fc.out_info[3] = max_mv_uv;
                             fc.extra_info[0] = ui_protect_f;
+                            fc.extra_info[1] = fg_qual_f;
                             SDL_PushGPUComputeUniformData(impl_->frame_cmd, 0u, &fc, sizeof(fc));
                             SDL_DispatchGPUCompute(cp, static_cast<Uint32>((ow + 7) / 8), static_cast<Uint32>((oh + 7) / 8), 1u);
                             SDL_EndGPUComputePass(cp);
                         };
-                        dispatch_flow(impl_->flow_coarse_tex, coarse_w, coarse_h, 0, impl_->prev_scene_tex);
-                        dispatch_flow(impl_->flow_raw_tex, fine_w, fine_h, 1, impl_->flow_coarse_tex);
-                        dispatch_flow(impl_->flow_tex, fine_w, fine_h, 2, impl_->flow_raw_tex);
+                        if (!impl_->flow_proxy_prev_valid) {
+                            dispatch_flow(impl_->flow_proxy_prev_tex, proxy_w, proxy_h, src_w, src_h, 3,
+                                impl_->prev_scene_tex, impl_->prev_scene_tex, impl_->prev_scene_tex);
+                            impl_->flow_proxy_prev_valid = true;
+                        }
+                        dispatch_flow(impl_->flow_proxy_curr_tex, proxy_w, proxy_h, src_w, src_h, 3,
+                            stage_tex, stage_tex, impl_->prev_scene_tex);
+                        impl_->flow_proxy_curr_fresh = true;
+                        dispatch_flow(impl_->flow_coarse_tex, coarse_w, coarse_h, proxy_w, proxy_h, 0,
+                            impl_->flow_proxy_curr_tex, impl_->flow_proxy_prev_tex, impl_->flow_proxy_prev_tex);
+                        dispatch_flow(impl_->flow_raw_tex, fine_w, fine_h, proxy_w, proxy_h, 1,
+                            impl_->flow_proxy_curr_tex, impl_->flow_proxy_prev_tex, impl_->flow_coarse_tex);
+                        dispatch_flow(impl_->flow_tex, fine_w, fine_h, proxy_w, proxy_h, 2,
+                            impl_->flow_proxy_curr_tex, impl_->flow_proxy_prev_tex, impl_->flow_raw_tex);
                     } else {
                         SdlPostConstants fc{};
                         fc.src_info[0] = 1.0f / static_cast<float>(src_w);
@@ -1756,8 +1835,8 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         pc.src_info[1] = 1.0f / static_cast<float>(src_h);
         pc.src_info[2] = static_cast<float>(src_w);
         pc.src_info[3] = static_cast<float>(src_h);
-        pc.out_info[0] = static_cast<float>(src_w);
-        pc.out_info[1] = static_cast<float>(src_h);
+        pc.out_info[0] = static_cast<float>(work_w);
+        pc.out_info[1] = static_cast<float>(work_h);
         pc.out_info[2] = static_cast<float>(settings_.shader_preset);
         pc.out_info[3] = effective_t;
         pc.fsr_info[0] = static_cast<float>(settings_.texture_filter);
@@ -1765,20 +1844,42 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         pc.fsr_info[2] = 3.0f;
         pc.fsr_info[3] = sharp;
         fill_extra(pc);
-        run_pass(impl_->fg_tex, src_w, src_h, false, 0u,
+        run_pass(impl_->fg_tex, work_w, work_h, false, 0u,
             stage_tex, impl_->prev_scene_tex != nullptr ? impl_->prev_scene_tex : stage_tex,
             flow_for_fg, impl_->samp_linear_clamp, pc);
         stage_tex = impl_->fg_tex;
+        stage_w = work_w;
+        stage_h = work_h;
+    } else if (need_down_pre) {
+        SdlPostConstants pc{};
+        pc.src_info[0] = 1.0f / static_cast<float>(stage_w);
+        pc.src_info[1] = 1.0f / static_cast<float>(stage_h);
+        pc.src_info[2] = static_cast<float>(stage_w);
+        pc.src_info[3] = static_cast<float>(stage_h);
+        pc.out_info[0] = static_cast<float>(work_w);
+        pc.out_info[1] = static_cast<float>(work_h);
+        pc.out_info[2] = static_cast<float>(settings_.shader_preset);
+        pc.out_info[3] = 1.0f;
+        pc.fsr_info[0] = static_cast<float>(settings_.texture_filter);
+        pc.fsr_info[1] = 0.0f;
+        pc.fsr_info[2] = 1.0f;
+        pc.fsr_info[3] = sharp;
+        fill_extra(pc);
+        run_pass(impl_->upscale_tex, work_w, work_h, false, 0u,
+            stage_tex, stage_tex, nullptr, impl_->samp_linear_clamp, pc);
+        stage_tex = impl_->upscale_tex;
+        stage_w = work_w;
+        stage_h = work_h;
     }
 
     if (need_aa_pass) {
         SdlPostConstants pc{};
-        pc.src_info[0] = 1.0f / static_cast<float>(src_w);
-        pc.src_info[1] = 1.0f / static_cast<float>(src_h);
-        pc.src_info[2] = static_cast<float>(src_w);
-        pc.src_info[3] = static_cast<float>(src_h);
-        pc.out_info[0] = static_cast<float>(src_w);
-        pc.out_info[1] = static_cast<float>(src_h);
+        pc.src_info[0] = 1.0f / static_cast<float>(stage_w);
+        pc.src_info[1] = 1.0f / static_cast<float>(stage_h);
+        pc.src_info[2] = static_cast<float>(stage_w);
+        pc.src_info[3] = static_cast<float>(stage_h);
+        pc.out_info[0] = static_cast<float>(stage_w);
+        pc.out_info[1] = static_cast<float>(stage_h);
         pc.out_info[2] = static_cast<float>(settings_.shader_preset);
         pc.out_info[3] = 1.0f;
         pc.fsr_info[0] = static_cast<float>(settings_.texture_filter);
@@ -1786,12 +1887,12 @@ void SdlGpuBackend::render_scene_pass(float interp_t, int frame_gen_mode) {
         pc.fsr_info[2] = 0.0f;
         pc.fsr_info[3] = sharp;
         fill_extra(pc);
-        run_pass(impl_->aa_tex, src_w, src_h, false, 0u,
+        run_pass(impl_->aa_tex, stage_w, stage_h, false, 0u,
             stage_tex, stage_tex, nullptr, impl_->samp_linear_clamp, pc);
         stage_tex = impl_->aa_tex;
         if (need_aa2_pass) {
             pc.fsr_info[2] = 7.0f;
-            run_pass(impl_->aa2_tex, src_w, src_h, false, 0u,
+            run_pass(impl_->aa2_tex, stage_w, stage_h, false, 0u,
                 stage_tex, stage_tex, nullptr, impl_->samp_linear_clamp, pc);
             stage_tex = impl_->aa2_tex;
         }
@@ -1965,6 +2066,17 @@ void SdlGpuBackend::flush_overlay() {
 #endif
 }
 
+bool SdlGpuBackend::can_accept_synthetic_frame() const noexcept {
+#if defined(P2_HAS_SDL3) && defined(P2_HAS_VULKAN_GPU)
+    if (!active()) return false;
+    SDL_GPUFence *fn = impl_->frame_fences[impl_->fence_idx];
+    if (fn == nullptr) return true;
+    return SDL_QueryGPUFence(impl_->dev, fn);
+#else
+    return false;
+#endif
+}
+
 bool SdlGpuBackend::uses_blocking_vsync() const noexcept {
 #if defined(P2_HAS_SDL3) && defined(P2_HAS_VULKAN_GPU)
     return active() && (impl_->cur_present_mode == SDL_GPU_PRESENTMODE_VSYNC);
@@ -2000,7 +2112,14 @@ bool SdlGpuBackend::present(bool allow_vsync, bool nonblocking) {
         bi.filter = (settings_.texture_filter == 0) ? SDL_GPU_FILTER_NEAREST : SDL_GPU_FILTER_LINEAR;
         SDL_BlitGPUTexture(impl_->frame_cmd, &bi);
     }
-    const bool submitted = SDL_SubmitGPUCommandBuffer(impl_->frame_cmd);
+    SDL_GPUFence *&slot = impl_->frame_fences[impl_->fence_idx];
+    if (slot != nullptr) {
+        SDL_ReleaseGPUFence(impl_->dev, slot);
+        slot = nullptr;
+    }
+    slot = SDL_SubmitGPUCommandBufferAndAcquireFence(impl_->frame_cmd);
+    impl_->fence_idx = (impl_->fence_idx + 1u) % 2u;
+    const bool submitted = (slot != nullptr);
     impl_->frame_cmd = nullptr;
     return submitted && swap_tex != nullptr && impl_->present_offscreen != nullptr;
 #endif

@@ -48,6 +48,7 @@ public:
     [[nodiscard]] int output_width() const noexcept { return out_w_; }
     [[nodiscard]] int output_height() const noexcept { return out_h_; }
     [[nodiscard]] std::size_t hd_texture_count() const noexcept { return tex_pack_.entry_count(); }
+    [[nodiscard]] bool can_accept_synthetic_frame() const noexcept;
     [[nodiscard]] bool uses_blocking_vsync() const noexcept;
 
 private:

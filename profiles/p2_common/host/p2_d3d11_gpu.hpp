@@ -25,6 +25,7 @@ struct HwGpuSettings {
     int aa_strength{100};  // 50..150 (percent)
     bool ui_mask_protect{true}; // Protect 2D through-mode UI/dialogue from optical flow warping, AA, and RCAS
     int fg_debug{0};       // 0=Off, 1=Motion Vectors, 2=UI Mask
+    int fg_quality{1};     // 0=Performance (Fast), 1=Balanced, 2=Quality (Ultra)
     int prompt_style{0};   // 0=PSP/Off, 1=PlayStation, 2=Xbox, 3=Nintendo Switch
     bool hd_textures{true};
     bool vsync{true};
@@ -61,6 +62,7 @@ public:
 
     bool capture_backbuffer_rgba(std::vector<std::uint32_t> &out_rgba, int &out_w, int &out_h);
 
+    [[nodiscard]] bool can_accept_synthetic_frame() const noexcept;
     [[nodiscard]] int output_width() const noexcept { return out_w_; }
     [[nodiscard]] int output_height() const noexcept { return out_h_; }
     [[nodiscard]] std::size_t hd_texture_count() const noexcept { return tex_pack_.entry_count(); }

@@ -68,6 +68,10 @@ public:
     [[nodiscard]] Period guest_period() const noexcept { return guest_period_; }
     [[nodiscard]] std::optional<Time> next() const noexcept { return next_; }
 
+    void backoff(Time now, Period period) noexcept {
+        next_ = now + period;
+    }
+
     [[nodiscard]] std::optional<Time> take_due(Time now, Period period) noexcept {
         if (!next_ || *next_ > now) return std::nullopt;
         // After a stall, present once for the latest slot and keep the original phase.

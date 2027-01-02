@@ -3,6 +3,12 @@
 // Single-source hierarchical optical flow compute shader for FSR 3.1-style frame generation.
 // Compiled to SPIR-V (SDL3 GPU Vulkan/D3D12) and to HLSL cs_5_0 via spirv-cross (D3D11).
 //
+// Modes (out_info.z):
+//   0: coarse flow (1/16 res, diamond multi-radius search over L2-cached proxy textures)
+//   1: fine flow refinement (1/8 res, 10x10 shared-memory coarse predictors + diamond refine)
+//   2: edge-aware 3x3 bilateral smoothing (1/8 res, 10x10 shared-memory tile cache)
+//   3: prefiltered proxy downsample (writes rgb + ui_mask into compact rgba8 proxy texture)
+//
 // SDL3 GPU compute descriptor set layout:
 //   set = 0: sampled textures (tex_curr, tex_prev, tex_aux, tex_mask)
 //   set = 1: storage image (out_flow)
@@ -19,11 +25,10 @@ layout(set = 1, binding = 0, rgba8) writeonly uniform image2D out_flow;
 
 layout(set = 2, binding = 0) uniform FlowConstants {
     vec4 src_info;   // xy: 1/src_w, 1/src_h, zw: src_w, src_h
-    vec4 out_info;   // xy: dst_w, dst_h, z: flow_mode (0:coarse, 1:fine, 2:smooth), w: max_mv_uv
-    vec4 extra_info; // x: ui_mask_protect (0/1), yzw: reserved
+    vec4 out_info;   // xy: dst_w, dst_h, z: flow_mode (0..3), w: max_mv_uv
+    vec4 extra_info; // x: ui_mask_protect (0/1), y: quality (0:Fast, 1:Balanced, 2:Quality), zw: reserved
 };
 
-// Shared-memory tile caches cut redundant global texture fetches on integrated GPUs.
 shared vec2 s_coarse_mv[10][10];
 shared vec4 s_fine_flow[10][10];
 shared float s_fine_luma[10][10];
@@ -58,16 +63,19 @@ vec2 decode_mv(vec2 enc, float max_mv) {
     return sign(s) * (s * s) * max_mv;
 }
 
-float patch_sad_3x3(vec2 uv_c, vec2 uv_p, vec2 step_uv) {
-    float sad = 0.0;
-    for (int oy = -1; oy <= 1; ++oy) {
-        for (int ox = -1; ox <= 1; ++ox) {
-            vec2 o = vec2(float(ox), float(oy)) * step_uv;
-            vec3 dc = abs(sample_curr(uv_c + o) - sample_prev(uv_p + o));
-            sad += dot(dc, vec3(0.30, 0.59, 0.11)) + 0.15 * max(dc.r, max(dc.g, dc.b));
-        }
-    }
-    return sad * (1.0 / 9.0);
+float color_sad(vec3 a, vec3 b) {
+    vec3 dc = abs(a - b);
+    return dot(dc, vec3(0.30, 0.59, 0.11)) + 0.15 * max(dc.r, max(dc.g, dc.b));
+}
+
+// Fast 5-tap cross-SAD (44% fewer fetches than 3x3 while preserving directional stability on cached proxies).
+float patch_sad_5tap(vec2 uv_c, vec2 uv_p, vec2 step_uv) {
+    float sad = color_sad(sample_curr(uv_c), sample_prev(uv_p)) * 1.4;
+    sad += color_sad(sample_curr(uv_c + vec2( step_uv.x,  step_uv.y)), sample_prev(uv_p + vec2( step_uv.x,  step_uv.y)));
+    sad += color_sad(sample_curr(uv_c + vec2(-step_uv.x,  step_uv.y)), sample_prev(uv_p + vec2(-step_uv.x,  step_uv.y)));
+    sad += color_sad(sample_curr(uv_c + vec2( step_uv.x, -step_uv.y)), sample_prev(uv_p + vec2( step_uv.x, -step_uv.y)));
+    sad += color_sad(sample_curr(uv_c + vec2(-step_uv.x, -step_uv.y)), sample_prev(uv_p + vec2(-step_uv.x, -step_uv.y)));
+    return sad * (1.0 / 5.4);
 }
 
 vec4 compute_coarse(vec2 uv, vec2 rcp, vec2 step_c, float max_mv) {
@@ -75,36 +83,68 @@ vec4 compute_coarse(vec2 uv, vec2 rcp, vec2 step_c, float max_mv) {
         float ui_sad = dot(abs(sample_curr(uv) - sample_prev(uv)), vec3(0.30, 0.59, 0.11));
         return vec4(0.5, 0.5, 1.0, clamp(ui_sad, 0.0, 1.0));
     }
-    vec2 patch_step = rcp * 1.5;
-    float best_sad = patch_sad_3x3(uv, uv, patch_step);
+    vec2 patch_step = max(rcp * 1.5, step_c * 0.45);
+    float best_sad = patch_sad_5tap(uv, uv, patch_step);
     float zero_sad = best_sad;
     if (zero_sad < 0.015) {
         return vec4(0.5, 0.5, 1.0, zero_sad);
     }
 
     vec2 best_mv = vec2(0.0);
-    const vec2 ring1[8] = vec2[8](
-        vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0),
+    const vec2 dirs4[4] = vec2[4](
+        vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0));
+    const vec2 diag4[4] = vec2[4](
         vec2( 1.0,  1.0), vec2(-1.0,  1.0), vec2( 1.0, -1.0), vec2(-1.0, -1.0));
-    const float radii[3] = float[3](1.0, 2.0, 4.0);
+    const float radii[3] = float[3](4.0, 2.0, 1.0);
+    const int qual = int(round(extra_info.y));
+
+    // Hierarchical coarse-to-fine diamond search (fast & L2-friendly; Quality mode adds diagonals at mid radius).
     for (int ri = 0; ri < 3; ++ri) {
         float rad = radii[ri];
         float bias = 0.004 * rad;
-        for (int i = 0; i < 8; ++i) {
-            vec2 mv = ring1[i] * step_c * rad;
+        vec2 base_mv = best_mv;
+        for (int i = 0; i < 4; ++i) {
+            vec2 mv = base_mv + dirs4[i] * step_c * rad;
             if (max(abs(mv.x), abs(mv.y)) > max_mv) continue;
-            float sad = patch_sad_3x3(uv, uv + mv, patch_step) + bias;
+            float sad = patch_sad_5tap(uv, uv + mv, patch_step) + bias;
+            if (sad < best_sad) {
+                best_sad = sad;
+                best_mv = mv;
+            }
+        }
+        if (qual >= 2 || ri == 1) {
+            for (int i = 0; i < 4; ++i) {
+                vec2 mv = base_mv + diag4[i] * step_c * rad;
+                if (max(abs(mv.x), abs(mv.y)) > max_mv) continue;
+                float sad = patch_sad_5tap(uv, uv + mv, patch_step) + bias + 0.001;
+                if (sad < best_sad) {
+                    best_sad = sad;
+                    best_mv = mv;
+                }
+            }
+        }
+        if (best_sad < 0.022 && ri >= 1) break;
+    }
+
+    // Also test direct origin-anchored rings for fast sudden motion hits missed by greedy descent.
+    if (best_sad > 0.05) {
+        for (int i = 0; i < 4; ++i) {
+            vec2 mv = dirs4[i] * step_c * 2.0;
+            if (max(abs(mv.x), abs(mv.y)) > max_mv) continue;
+            float sad = patch_sad_5tap(uv, uv + mv, patch_step) + 0.006;
             if (sad < best_sad) {
                 best_sad = sad;
                 best_mv = mv;
             }
         }
     }
+
+    // Sub-cell polish.
     vec2 base_mv = best_mv;
-    for (int i = 0; i < 8; ++i) {
-        vec2 mv = base_mv + ring1[i] * step_c * 0.5;
+    for (int i = 0; i < 4; ++i) {
+        vec2 mv = base_mv + dirs4[i] * step_c * 0.5;
         if (max(abs(mv.x), abs(mv.y)) > max_mv) continue;
-        float sad = patch_sad_3x3(uv, uv + mv, patch_step) + 0.002;
+        float sad = patch_sad_5tap(uv, uv + mv, patch_step) + 0.002;
         if (sad < best_sad) {
             best_sad = sad;
             best_mv = mv;
@@ -124,6 +164,20 @@ void main() {
     vec2 rcp = src_info.xy;
     vec2 step_d = vec2(1.0) / vec2(dst_sz);
     vec2 uv = (vec2(gid) + 0.5) * step_d;
+
+    if (mode == 3) {
+        if (gid.x < dst_sz.x && gid.y < dst_sz.y) {
+            // 4-tap bilinear box downsample into compact L2-resident proxy (prefilters flicker & cuts cache misses ~16x).
+            vec2 o = step_d * 0.25;
+            vec3 c = (sample_curr(uv + vec2(-o.x, -o.y)) +
+                      sample_curr(uv + vec2( o.x, -o.y)) +
+                      sample_curr(uv + vec2(-o.x,  o.y)) +
+                      sample_curr(uv + vec2( o.x,  o.y))) * 0.25;
+            float m = sample_ui_mask(uv);
+            imageStore(out_flow, gid, vec4(c, m));
+        }
+        return;
+    }
 
     if (mode == 0) {
         if (gid.x < dst_sz.x && gid.y < dst_sz.y) {
@@ -157,8 +211,8 @@ void main() {
     }
 
     if (mode == 1) {
-        vec2 patch_step = rcp * 1.25;
-        float zero_sad = patch_sad_3x3(uv, uv, patch_step);
+        vec2 patch_step = max(rcp * 1.0, step_d * 0.45);
+        float zero_sad = patch_sad_5tap(uv, uv, patch_step);
         if (zero_sad < 0.013) {
             imageStore(out_flow, gid, vec4(0.5, 0.5, 1.0, zero_sad));
             return;
@@ -172,25 +226,28 @@ void main() {
         for (int ci = 0; ci < 5; ++ci) {
             vec2 cmv = s_coarse_mv[cy + offs[ci].y][cx + offs[ci].x];
             float penalty = (ci == 0) ? 0.001 : 0.006;
-            float sad = patch_sad_3x3(uv, uv + cmv, patch_step) + penalty;
+            float sad = patch_sad_5tap(uv, uv + cmv, patch_step) + penalty;
             if (sad < best_sad) {
                 best_sad = sad;
                 best_mv = cmv;
             }
         }
-        const vec2 dirs[8] = vec2[8](
-            vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0),
-            vec2( 1.0,  1.0), vec2(-1.0,  1.0), vec2( 1.0, -1.0), vec2(-1.0, -1.0));
-        for (int rp = 0; rp < 2; ++rp) {
-            float sc = (rp == 0) ? 0.75 : 0.25;
-            vec2 base_mv = best_mv;
-            for (int i = 0; i < 8; ++i) {
-                vec2 mv = base_mv + dirs[i] * step_d * sc;
-                if (max(abs(mv.x), abs(mv.y)) > max_mv) continue;
-                float sad = patch_sad_3x3(uv, uv + mv, patch_step) + 0.001;
-                if (sad < best_sad) {
-                    best_sad = sad;
-                    best_mv = mv;
+        if (best_sad >= 0.022) {
+            const vec2 dirs4[4] = vec2[4](
+                vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0));
+            const int qual = int(round(extra_info.y));
+            int refine_passes = (qual >= 1) ? 2 : 1;
+            for (int rp = 0; rp < refine_passes; ++rp) {
+                float sc = (rp == 0) ? 0.75 : 0.25;
+                vec2 base_mv = best_mv;
+                for (int i = 0; i < 4; ++i) {
+                    vec2 mv = base_mv + dirs4[i] * step_d * sc;
+                    if (max(abs(mv.x), abs(mv.y)) > max_mv) continue;
+                    float sad = patch_sad_5tap(uv, uv + mv, patch_step) + 0.001;
+                    if (sad < best_sad) {
+                        best_sad = sad;
+                        best_mv = mv;
+                    }
                 }
             }
         }
@@ -201,7 +258,7 @@ void main() {
         return;
     }
 
-    // mode == 2: Edge-aware 3x3 bilateral smoothing purely from shared memory tile!
+    // mode == 2: Edge-aware 3x3 bilateral smoothing purely from shared memory tile.
     int cx = lid.x + 1;
     int cy = lid.y + 1;
     vec4 center_raw = s_fine_flow[cy][cx];

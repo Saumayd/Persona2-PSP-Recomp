@@ -239,7 +239,13 @@ vec3 read_frame(vec2 uv, vec2 rcp) {
         return mix(prev_raw, curr_raw, t);
     }
 
-    if (is_scene_cut()) {
+    float max_mv = max(aa_info.z, 0.045);
+    vec4 flow = sample_aux(uv);
+    vec2 mv = decode_mv(flow.xy, max_mv);
+    float conf = flow.z;
+
+    // Gate the 4x3 scene-cut check on high residual error / low confidence so smooth motion skips 24 taps/px.
+    if ((flow.w > 0.10 || conf < 0.70) && is_scene_cut()) {
         return (t < 0.5) ? prev_raw : curr_raw;
     }
 
@@ -247,11 +253,6 @@ vec3 read_frame(vec2 uv, vec2 rcp) {
     if (ui_m > 0.5) {
         return curr_raw;
     }
-
-    float max_mv = max(aa_info.z, 0.045);
-    vec4 flow = sample_aux(uv);
-    vec2 mv = decode_mv(flow.xy, max_mv);
-    float conf = flow.z;
 
     // Static HUD / dialogue / UI protection: untouched crisp pixels never shimmer or warp.
     float static_diff = dot(abs(curr_raw - prev_raw), vec3(0.30, 0.59, 0.11));
@@ -416,6 +417,10 @@ float morph_diff(vec3 a, vec3 b, bool smaa) {
     return smaa ? color_delta_max(a, b) : abs(luma(a) - luma(b));
 }
 
+bool morph_has_edge_fast(vec2 uvA, vec2 uvB, bool smaa, float thr) {
+    return morph_diff(sample_src(uvA), sample_src(uvB), smaa) >= thr;
+}
+
 bool morph_has_edge(vec2 uvA, vec2 uvB, bool smaa, float thr) {
     vec3 a = sample_src(uvA);
     vec3 b = sample_src(uvB);
@@ -450,30 +455,30 @@ float smaa_lut_area(int row, int dl, int dr, int span) {
 
 float morph_edge_weight(vec2 uv, vec2 normal, vec2 tangent, bool smaa) {
     float thr = smaa ? 0.045 : 0.055;
-    int maxSteps = smaa ? 16 : 12;
+    int maxSteps = smaa ? 8 : 6;
     if (!morph_has_edge(uv, uv + normal, smaa, thr)) return 0.0;
 
     int dl = 0;
     bool lIn = false, lOut = false;
-    for (int il = 1; il <= 16; ++il) {
+    for (int il = 1; il <= 8; ++il) {
         if (il > maxSteps) break;
         vec2 prev = uv - tangent * float(il - 1);
         vec2 p = uv - tangent * float(il);
-        bool cIn = morph_has_edge(prev, p, smaa, thr);
-        bool cOut = morph_has_edge(prev + normal, p + normal, smaa, thr);
-        bool keep = morph_has_edge(p, p + normal, smaa, thr);
+        bool cIn = morph_has_edge_fast(prev, p, smaa, thr);
+        bool cOut = morph_has_edge_fast(prev + normal, p + normal, smaa, thr);
+        bool keep = morph_has_edge_fast(p, p + normal, smaa, thr);
         if (!keep || cIn || cOut) { lIn = cIn; lOut = cOut; break; }
         dl = il;
     }
     int dr = 0;
     bool rIn = false, rOut = false;
-    for (int ir = 1; ir <= 16; ++ir) {
+    for (int ir = 1; ir <= 8; ++ir) {
         if (ir > maxSteps) break;
         vec2 prev = uv + tangent * float(ir - 1);
         vec2 p = uv + tangent * float(ir);
-        bool cIn = morph_has_edge(prev, p, smaa, thr);
-        bool cOut = morph_has_edge(prev + normal, p + normal, smaa, thr);
-        bool keep = morph_has_edge(p, p + normal, smaa, thr);
+        bool cIn = morph_has_edge_fast(prev, p, smaa, thr);
+        bool cOut = morph_has_edge_fast(prev + normal, p + normal, smaa, thr);
+        bool keep = morph_has_edge_fast(p, p + normal, smaa, thr);
         if (!keep || cIn || cOut) { rIn = cIn; rOut = cOut; break; }
         dr = ir;
     }
@@ -510,10 +515,11 @@ vec3 apply_morph_aa(vec2 uv, vec2 rcp, bool smaa) {
     vec3 cS = sample_src(uv + vec2(0.0,  rcp.y));
     vec3 cW = sample_src(uv + vec2(-rcp.x, 0.0));
     vec3 cE = sample_src(uv + vec2( rcp.x, 0.0));
-    float wn = morph_edge_weight(uv, vec2(0.0, -rcp.y), vec2(rcp.x, 0.0), smaa);
-    float ws = morph_edge_weight(uv, vec2(0.0,  rcp.y), vec2(rcp.x, 0.0), smaa);
-    float ww = morph_edge_weight(uv, vec2(-rcp.x, 0.0), vec2(0.0, rcp.y), smaa);
-    float we = morph_edge_weight(uv, vec2( rcp.x, 0.0), vec2(0.0, rcp.y), smaa);
+    float thr = smaa ? 0.045 : 0.055;
+    float wn = (morph_diff(cM, cN, smaa) >= thr) ? morph_edge_weight(uv, vec2(0.0, -rcp.y), vec2(rcp.x, 0.0), smaa) : 0.0;
+    float ws = (morph_diff(cM, cS, smaa) >= thr) ? morph_edge_weight(uv, vec2(0.0,  rcp.y), vec2(rcp.x, 0.0), smaa) : 0.0;
+    float ww = (morph_diff(cM, cW, smaa) >= thr) ? morph_edge_weight(uv, vec2(-rcp.x, 0.0), vec2(0.0, rcp.y), smaa) : 0.0;
+    float we = (morph_diff(cM, cE, smaa) >= thr) ? morph_edge_weight(uv, vec2( rcp.x, 0.0), vec2(0.0, rcp.y), smaa) : 0.0;
     float sum = wn + ws + ww + we;
     if (sum <= 1e-4) return cM;
     float scale = (sum > 0.5) ? (0.5 / sum) : 1.0;

@@ -76,7 +76,7 @@ private:
     bool render_and_present_pixels(const std::uint32_t *src_rgba);
     bool render_and_present_hw(float interp_t, int frame_gen_mode, bool allow_vsync, bool scheduled);
     void emit_display_frame(float interpolation, bool allow_vsync, bool scheduled);
-    std::optional<DisplaySchedule::Time> service_display_tick();
+    std::optional<DisplaySchedule::Time> service_display_tick(bool allow_synthetic = true);
     void recreate_window_for_backend();
     void apply_window_icon() const;
     void update_title();
@@ -105,6 +105,9 @@ private:
         bool ui_mask_protect{true};
         int fg_debug{0};       // 0:Off, 1:Motion Vectors, 2:UI Mask
         int frame_gen{1};      // 0:Off, 1:FSR 3.1 Optical Flow, 2:Blend Smooth
+        int fg_base_mode{0};   // 0:Auto (Detect), 1:30 FPS Base, 2:60 FPS Base
+        int fg_multiplier{0};  // 0:Auto (Match Target), 1:2x (Safe), 2:3x (Balanced), 3:4x (Max)
+        int fg_quality{1};     // 0:Performance (Fast), 1:Balanced, 2:Quality (Ultra)
         int framerate_mode{1}; // 0:30 FPS, 1:60 FPS, 2:120 FPS, 3:Unlocked, 4:144 FPS, 5:240 FPS, 6:Auto (Monitor Hz)
         int sim_speed_mode{0}; // 0:1.0x Normal (30 Hz), 1:Unlocked
         int turbo_speed{0};    // 0:2x, 1:3x, 2:4x
@@ -186,6 +189,7 @@ private:
     bool pending_gfx_resize_{false};
     bool backend_initialized_{false};
     bool have_latched_scene_{false};
+    bool new_guest_frame_ready_{false};
     int menu_tab_{0}; // 0: Video, 1: System, 2: Controls, 3: Cheats
     int menu_cursor_{0};
     int controls_scroll_{0};
